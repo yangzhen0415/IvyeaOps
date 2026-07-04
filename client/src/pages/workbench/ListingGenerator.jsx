@@ -912,7 +912,10 @@ export default function ListingGenerator({ onProjectAsin } = {}) {
       ].filter((v) => String(v || "").trim()).length;
       const generatedCount = slots.filter((s) => s.url).length;
       const promptCount = slots.filter((s) => s.prompt).length;
-      const refCount = referenceImages.length + scraped.images.length;
+      const refCount =
+        (Array.isArray(refImages.uploaded) ? refImages.uploaded.length : 0) +
+        (Array.isArray(refImages.scraped) ? refImages.scraped.length : 0) +
+        (Array.isArray(scraped.images) ? scraped.images.length : 0);
       const defaultSize = slotSize(slots[0] || { size: "1464x600" });
       const steps = [
         ["1", "填写商品资料", "品牌、产品名、类目、核心卖点和目标人群。"],
