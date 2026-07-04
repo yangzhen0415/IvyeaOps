@@ -3845,10 +3845,17 @@ textarea{min-height:76px}
 .patent-card h2,.patent-result-head h2{margin:8px 0 0;color:var(--t);font-size:22px;line-height:1.2}
 .patent-result-head p{margin:8px 0 0;color:var(--t2);font-size:14px}
 .patent-chip{display:inline-flex;align-items:center;min-height:24px;padding:0 9px;border:1px solid rgba(74,222,128,.24);border-radius:999px;background:rgba(74,222,128,.09);color:#86efac;font-size:12px;font-weight:700}
-.patent-mode-switch{display:flex;padding:4px;gap:4px;border:1px solid var(--b);border-radius:14px;background:rgba(2,6,12,.42)}
-.patent-mode-switch button{border:0;background:transparent;color:var(--t2);border-radius:10px;padding:9px 14px;font-size:14px;font-weight:700;cursor:pointer;transition:background .16s ease,color .16s ease,transform .16s ease}
-.patent-mode-switch button:hover{color:var(--t);transform:translateY(-1px)}
-.patent-mode-switch button.active{background:var(--accent);color:#06120b}
+.patent-mode-switch{display:flex;padding:4px;gap:4px;border:1px solid rgba(148,163,184,.28);border-radius:14px;background:rgba(2,6,12,.62);box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.patent-mode-switch button{border:1px solid transparent;background:rgba(15,23,42,.74);color:#dbeafe;border-radius:10px;padding:9px 16px;font-size:14px;font-weight:800;cursor:pointer;letter-spacing:.01em;transition:background .16s ease,color .16s ease,transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+.patent-mode-switch button:hover{color:#fff;border-color:rgba(134,239,172,.46);background:rgba(34,197,94,.12);transform:translateY(-1px)}
+.patent-mode-switch button.active{background:linear-gradient(135deg,#8df5b1,#52d98a);border-color:rgba(134,239,172,.9);color:#04120b;box-shadow:0 10px 24px rgba(34,197,94,.18)}
+.patent-entry-card{display:flex;justify-content:space-between;align-items:center;gap:18px;margin:16px 0;padding:18px 20px;background:linear-gradient(135deg,rgba(24,31,43,.88),rgba(8,13,20,.82));border-color:rgba(148,163,184,.2)}
+.patent-entry-copy h2{margin:8px 0 6px;color:var(--t);font-size:21px}
+.patent-entry-copy p{margin:0;color:var(--t2);font-size:14px;line-height:1.65}
+.patent-entry-tags{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.patent-entry-tags span{display:inline-flex;align-items:center;min-height:26px;padding:0 10px;border:1px solid rgba(148,163,184,.22);border-radius:999px;background:rgba(15,23,42,.64);color:#dbeafe;font-size:12px;font-weight:700}
+.patent-entry-actions{display:flex;flex-direction:column;align-items:flex-end;gap:9px;min-width:220px}
+.patent-entry-actions span{max-width:260px;color:var(--t2);font-size:12px;line-height:1.55;text-align:right}
 .patent-alert{margin-bottom:14px;padding:12px 14px;border:1px solid rgba(251,191,36,.26);border-radius:14px;color:#fde68a;background:rgba(251,191,36,.08);font-size:14px}
 .patent-alert a{color:#86efac}
 .patent-form-grid{display:grid;grid-template-columns:minmax(0,1fr) 140px;gap:14px}
@@ -3908,6 +3915,9 @@ textarea{min-height:76px}
   .patent-side-card{position:relative;top:auto}
 }
 @media (max-width:640px){
+  .patent-entry-card{flex-direction:column;align-items:stretch}
+  .patent-entry-actions{align-items:stretch;min-width:0}
+  .patent-entry-actions span{text-align:left;max-width:none}
   .patent-card{padding:16px;border-radius:16px}
   .patent-card-head,.patent-result-head,.patent-section-title{flex-direction:column;align-items:stretch}
   .patent-mode-switch{width:100%}

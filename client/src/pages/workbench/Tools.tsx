@@ -22,7 +22,6 @@ import {
 import AdAuditPanel from "./AdAuditPanel";
 import DeepAnalysis from "./DeepAnalysis";
 import DeepAnalysisPanel from "../../components/DeepAnalysisPanel";
-import PatentLookupPanel from "./PatentLookupPanel";
 
 const MARKETPLACES = ["US", "UK", "DE", "FR", "CA", "JP", "ES", "IT", "MX", "AU", "AE", "BR", "SA"];
 
@@ -42,8 +41,8 @@ export default function Tools() {
       {/* Primary tool: full-width ASIN audit */}
       <AsinAuditPanel />
 
-      {/* Patent lookup via Ruiguan API */}
-      <PatentLookupPanel />
+      {/* Patent lookup lives on its own page; keep Tools as a clean launcher. */}
+      <PatentLookupEntry />
 
       {/* Secondary: ad search-term report audit */}
       <AdAuditPanel />
@@ -53,6 +52,28 @@ export default function Tools() {
         <DeepAnalysis />
       </div>
     </div>
+  );
+}
+
+function PatentLookupEntry() {
+  return (
+    <section className="card patent-entry-card">
+      <div className="patent-entry-copy">
+        <span className="patent-chip">睿观 API</span>
+        <h2>睿观查专利</h2>
+        <p>上传产品图或输入产品信息，集中查询外观专利和发明专利相似结果。</p>
+        <div className="patent-entry-tags">
+          <span>外观专利</span>
+          <span>发明专利</span>
+          <span>图片 + 关键词</span>
+          <span>结果卡片</span>
+        </div>
+      </div>
+      <div className="patent-entry-actions">
+        <a className="tbtn primary" href="/patent-lookup">打开睿观查专利</a>
+        <span>已移到左侧独立入口，避免在分析工具里重复一整页。</span>
+      </div>
+    </section>
   );
 }
 
