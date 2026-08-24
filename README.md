@@ -30,28 +30,9 @@ GBrain 知识库、Skill 工坊、服务器运维等运营全流程，统一收�
 
 ## 交流与反馈
 
-欢迎扫码加入微信群，反馈 Bug、交流 IvyeaOps 使用经验、AI 工具与亚马逊运营相关知识。**也欢迎提改进建议**——功能需求、交互优化、文档纠错都行，可在群里直接说，或到 GitHub 提 [Issue](https://github.com/Hector-xue/IvyeaOps/issues) / PR。群二维码可能会过期；如果扫码失效，可先关注公众号，再获取最新群二维码。
-
-<table>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/assets/wechat-group-qr.png" alt="Ivyea 微信交流群二维码" width="300" />
-      <br />
-      <strong>微信群：Ivyea 的精神股东们</strong>
-      <br />
-      <sub>反馈 Bug / 交流 AI 与运营 / 提改进建议</sub>
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/assets/wechat-official-account-qr.jpg" alt="Ivyea 公众号二维码" width="220" />
-      <br />
-      <strong>公众号</strong>
-      <br />
-      <sub>群二维码失效时，关注后获取最新版</sub>
-    </td>
-  </tr>
-</table>
-
----
+欢码加入微信群，反馈 Bug、交流 IvyeaOps 使用经验、AI 工具与亚马逊运营相关知识。**也欢迎提改进建议**——功能需求、交互优化、文档纠错都行，可在群里直接说，或到 GitHub 提 [Issue](https://github.com/yangzhen0415/IvyeaOps) /
+138-039-77312 
+190-404-55029
 
 ## 目录
 
@@ -195,7 +176,7 @@ bash scripts/start.sh
 <details><summary>开发者：从源码构建（需 Node 18+ 与 ≥2G 内存）</summary>
 
 ```bash
-git clone https://github.com/Hector-xue/IvyeaOps.git
+git clone https://github.com/yangzhen0415/IvyeaOps
 cd IvyeaOps
 bash scripts/install.sh   # 无 dist 时会自动装 Node、构建前端（内存不足会临时加 2G swap）
 bash scripts/start.sh
@@ -211,7 +192,7 @@ bash scripts/start.sh
 
 > **国内网络加速**
 > - **克隆慢**：推荐 **gh 代理**（零登录、Windows 也不弹凭据框）：
-> `git clone https://gh-proxy.com/https://github.com/Hector-xue/IvyeaOps.git`
+> `git clone https://gh-proxy.com/https://https://github.com/yangzhen0415/IvyeaOps`
 > 或 **Gitee 镜像**（最快，但 Windows 的 Git Credential Manager 可能弹 Gitee 登录——仓库是公开的、其实不用账号，可加 `-c credential.interactive=never` 强制匿名）：
 > `git -c credential.interactive=never clone https://gitee.com/hectorxue/IvyeaOps.git`
 > - **装依赖慢**：`install.sh` / `install.ps1` 会**自动检测**是否在大陆网络，自动把 pip、npm 切到清华 + 淘宝镜像（无需手动；可用 `IVYEA_CN=1` 强制开、`IVYEA_CN=0` 关）。
@@ -223,7 +204,7 @@ bash scripts/start.sh
 ### Windows（双击即装、双击即用）
 
 > **推荐给普通用户：下载 `IvyeaOps-Windows-x64.zip`，无需安装 Python / Node。** 到
-> [Releases](https://github.com/Hector-xue/IvyeaOps/releases) 下载最新的
+> [Releases](https://github.com/yangzhen0415/IvyeaOps) 下载最新的
 > `IvyeaOps-Windows-x64.zip` → 解压 → 双击 **`IvyeaOpsServer.exe`**。
 > EXE 会自动生成配置、把登录信息保存到桌面和 `data\IvyeaOps 登录信息.txt`、创建桌面快捷方式、打开控制窗口并启动浏览器；以后双击桌面 `IvyeaOps` 或 `IvyeaOpsServer.exe` 即可启动，关闭控制窗口即停止服务。
 
