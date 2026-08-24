@@ -24,7 +24,7 @@ GBrain 知识库、Skill 工坊、服务器运维等运营全流程，统一收�
 - **可选组件**：Hermes Agent、GBrain、Ollama、Claude Code、Codex 不强塞主包，可在安装脚本、首启向导或系统配置里一键安装 / 修复。
 - **支持平台**：Linux / macOS（完整）· Windows（除 PTY 终端外完整；Windows x64 有免 Python 包）。
 - **默认端口**：`8001`（`http://127.0.0.1:8001`）。
-- **仓库**：<https://github.com/Hector-xue/IvyeaOps>
+- **仓库**：<https://github.com/yangzhen0415/IvyeaOps>
 
 ---
 
