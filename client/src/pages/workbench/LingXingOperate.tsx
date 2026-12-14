@@ -2,73 +2,101 @@ import { useEffect, useMemo, useState } from "react";
 import { api } from "../../api/client";
 import { sidCurrencyMap, fmtBudget, type Cur } from "./lingxingCurrency";
 import { useConfirm } from "../../components/ConfirmDialog";
-import SheetSelect from "../../components/SheetSelect";
+import { useLingXing } from "./home/lingxingContext";
+import Icon from "../../components/Icon";
+import { Button, Card, EmptyState, Notice, Pill, Segmented, Select } from "../../components/ds";
+import { useToast } from "../../components/toast";
+import { TicketStatus, TICKET_STATUS_ZH, fmtDur, fmtTs, humanErr } from "./lingxingUi";
+import { checkLabel, isNegativeMatch, matchLabel, optionLabel, riskTone } from "../../lib/lingxingLabels";
 
-const inputStyle: React.CSSProperties = {
-  background: "var(--bg1)", border: "1px solid var(--b)", borderRadius: 3,
-  padding: "5px 7px", fontSize: 11, color: "var(--t)", outline: "none", fontFamily: "inherit", boxSizing: "border-box",
-};
-function Btn({ onClick, children, primary, danger, disabled }: any) {
-  return (
-    <button onClick={onClick} disabled={disabled} style={{
-      background: danger ? "var(--red)" : primary ? "var(--acc)" : "var(--bg2)",
-      color: danger || primary ? "#000" : "var(--t)", border: danger || primary ? "none" : "1px solid var(--b)",
-      borderRadius: 4, padding: "5px 12px", fontSize: 11, cursor: disabled ? "not-allowed" : "pointer", opacity: disabled ? 0.55 : 1,
-    }}>{children}</button>
-  );
-}
+const STATUS_FILTERS: [string, string][] = [
+  ["awaiting_human", "待确认"], ["reviewing", "复核中"], ["executed", "已执行"],
+  ["review_rejected", "复核否决"], ["guardrail_blocked", "护栏拦截"], ["failed", "失败"],
+];
 
-export default function LingXingOperate() {
-  const [status, setStatus] = useState<any>(null);
+export default function LingXingOperate({ focusTicket, onFocusConsumed }: {
+  focusTicket?: string; onFocusConsumed?: () => void;
+}) {
+  // status / sellers 走板块级 provider —— 这个组件以前自己每 5 秒轮一次
+  // /lingxing/status，而外面的 tab 徽标也在轮同一条。合并后两份会叠在一起打
+  // 领星的限流接口（约 340ms/次），挤掉真正要用配额的读操作。
+  const { status, sellers, reload: reloadLx } = useLingXing();
   const [tickets, setTickets] = useState<any[]>([]);
   const [sel, setSel] = useState<any | null>(null);
+  const [filter, setFilter] = useState<string>("");
+  const [checked, setChecked] = useState<Record<string, boolean>>({});
   const [runs, setRuns] = useState<any[]>([]);
   const [runId, setRunId] = useState("");
-  const [sellers, setSellers] = useState<any[]>([]);
   const [opTypes, setOpTypes] = useState<any[]>([]);
   const [mForm, setMForm] = useState<any>({ op_type: "keyword_bid" });
   const [showManual, setShowManual] = useState(false);
-  const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
+  const toast = useToast();
   const curMap = useMemo(() => sidCurrencyMap(sellers), [sellers]);
   const curOf = (sid: any): Cur | undefined => curMap[String(sid)];
   const confirm = useConfirm();
 
-  useEffect(() => { void load(); const t = setInterval(refreshStatus, 5000); return () => clearInterval(t); }, []);
+  useEffect(() => {
+    void load();
+    // 只轮工单：status 由 provider 统一刷新。
+    const t = setInterval(() => { void refreshTickets(); }, 5000);
+    return () => clearInterval(t);
+  }, []);
   async function load() {
     try {
-      const [s, t, r, sl, ot] = await Promise.all([
-        api.get("/lingxing/status"), api.get("/lingxing/operate/tickets"), api.get("/lingxing/auto/runs"),
-        api.post("/lingxing/read/sellers", { params: {} }).catch(() => ({ data: { rows: [] } })),
+      const [t, r, ot] = await Promise.all([
+        api.get("/lingxing/operate/tickets"), api.get("/lingxing/auto/runs"),
         api.get("/lingxing/operate/op-types").catch(() => ({ data: { op_types: [] } })),
       ]);
-      setStatus(s.data); setTickets(t.data.tickets || []); setRuns(r.data.runs || []);
-      setSellers(sl.data.rows || []); setOpTypes(ot.data.op_types || []);
-      if (!mForm.sid && sl.data.rows?.[0]) setMForm((f: any) => ({ ...f, sid: sl.data.rows[0].sid }));
+      setTickets(t.data.tickets || []); setRuns(r.data.runs || []);
+      setOpTypes(ot.data.op_types || []);
       if (!runId && r.data.runs?.[0]) setRunId(r.data.runs[0].id);
-    } catch (e: any) { setMsg(humanErr(e)); }
+    } catch (e: any) { toast("error", humanErr(e)); }
   }
-  async function refreshStatus() { try { setStatus((await api.get("/lingxing/status")).data); } catch { /* */ } }
-  async function refreshTickets() { try { setTickets((await api.get("/lingxing/operate/tickets")).data.tickets || []); } catch { /* */ } }
+  // 手工建单的默认店铺跟着 provider 的店铺列表走（它可能比本组件先到）。
+  useEffect(() => {
+    if (!mForm.sid && sellers[0]) setMForm((f: any) => ({ ...f, sid: sellers[0].sid }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sellers]);
+  async function refreshTickets() {
+    try {
+      const t = (await api.get("/lingxing/operate/tickets")).data.tickets || [];
+      setTickets(t);
+      // keep the open ticket in sync while its review pipeline finishes
+      if (sel && ["reviewing", "executing"].includes(sel.status)) {
+        const fresh = t.find((x: any) => x.id === sel.id);
+        if (fresh && fresh.status !== sel.status) void openTicket(sel.id, true);
+      }
+    } catch { /* */ }
+  }
+
+  /* 从「优化建议」跳转过来时，自动打开刚生成的工单 */
+  useEffect(() => {
+    if (focusTicket) { void openTicket(focusTicket); onFocusConsumed?.(); }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTicket]);
 
   async function toggleOperate(on: boolean) {
-    setBusy(true); setMsg("");
-    try { const r = await api.post(`/lingxing/operate/${on ? "enable" : "disable"}`); setStatus(r.data.status); }
-    catch (e: any) { setMsg(humanErr(e)); } finally { setBusy(false); }
+    setBusy(true);
+    try {
+      await api.post(`/lingxing/operate/${on ? "enable" : "disable"}`);
+      await reloadLx();   // 写开关变了，顶栏那三个芯片也得跟着变
+      toast(on ? "warn" : "success", on ? "操作开关已开启（可写态）" : "操作开关已关闭（恢复只读）");
+    } catch (e: any) { toast("error", humanErr(e)); } finally { setBusy(false); }
   }
   async function genFromRun() {
     if (!runId) return;
-    setBusy(true); setMsg("");
-    try { const r = await api.post(`/lingxing/operate/from-run/${runId}`); setMsg(`已生成 ${r.data.created} 个工单`); await refreshTickets(); }
-    catch (e: any) { setMsg(humanErr(e)); } finally { setBusy(false); }
+    setBusy(true);
+    try { const r = await api.post(`/lingxing/operate/from-run/${runId}`); toast("success", `已生成 ${r.data.created} 张工单（后台复核中）`); await refreshTickets(); }
+    catch (e: any) { toast("error", humanErr(e)); } finally { setBusy(false); }
   }
   async function submitManual() {
-    setBusy(true); setMsg("");
+    setBusy(true);
     try {
       const r = await api.post("/lingxing/operate/manual", mForm);
-      setMsg(`已创建工单 ${r.data.id}（${r.data.status}）`);
+      toast("success", `工单 ${r.data.id} 已进入后台复核`);
       setShowManual(false); await refreshTickets(); setSel(r.data);
-    } catch (e: any) { setMsg(humanErr(e)); } finally { setBusy(false); }
+    } catch (e: any) { toast("error", humanErr(e)); } finally { setBusy(false); }
   }
   const mSet = (k: string, v: any) => setMForm((f: any) => ({ ...f, [k]: v }));
   async function report(tid: string, download: boolean) {
@@ -79,194 +107,314 @@ export default function LingXingOperate() {
         const a = document.createElement("a"); a.href = url; a.download = `lingxing-op-${tid}.html`; a.click();
       } else { window.open(url, "_blank"); }
       setTimeout(() => URL.revokeObjectURL(url), 15000);
-    } catch (e: any) { setMsg(humanErr(e)); }
+    } catch (e: any) { toast("error", humanErr(e)); }
   }
-  async function openTicket(id: string) { try { setSel((await api.get(`/lingxing/operate/tickets/${id}`)).data); } catch (e: any) { setMsg(humanErr(e)); } }
-  async function act(id: string, action: string, body: any = {}) {
-    setBusy(true); setMsg("");
+  async function openTicket(id: string, silent = false) {
+    try { setSel((await api.get(`/lingxing/operate/tickets/${id}`)).data); }
+    catch (e: any) { if (!silent) toast("error", humanErr(e)); }
+  }
+  async function act(id: string, action: string, body: any = {}, okMsg?: string) {
+    setBusy(true);
     try {
       const r = await api.post(`/lingxing/operate/tickets/${id}/${action}`, body);
-      setSel(r.data); await refreshTickets(); await refreshStatus();
-    } catch (e: any) { setMsg(humanErr(e)); } finally { setBusy(false); }
+      setSel(r.data); await refreshTickets(); await reloadLx();
+      if (okMsg) toast("success", okMsg);
+    } catch (e: any) { toast("error", humanErr(e)); } finally { setBusy(false); }
   }
 
   const active = !!status?.operate_active;
   const remain = status?.operate_remaining_seconds || 0;
+  const shown = filter ? tickets.filter((t) => t.status === filter) : tickets;
+  const counts = useMemo(() => {
+    const c: Record<string, number> = {};
+    for (const t of tickets) c[t.status] = (c[t.status] || 0) + 1;
+    return c;
+  }, [tickets]);
+
+  /* 批量确认/驳回：只对 awaiting_human 的选中项 */
+  const selectable = shown.filter((t) => t.status === "awaiting_human");
+  const chosenIds = selectable.filter((t) => checked[t.id]).map((t) => t.id);
+  async function batch(action: "confirm" | "reject") {
+    if (!chosenIds.length) return;
+    if (action === "confirm") {
+      if (!active) { toast("warn", "请先开启操作开关"); return; }
+      const lines = selectable.filter((t) => checked[t.id]).map((t) =>
+        `· ${t.intent?.target_name || t.intent?.target_id}：${fmtChange(t.intent?.change, curOf(t.intent?.sid)) || (t.intent?.keyword_text ? `「${t.intent.keyword_text}」${t.intent.match_type || ""}` : "")}`).join("\n");
+      const ok = await confirm({
+        title: `批量确认执行 ${chosenIds.length} 张工单`,
+        message: `将真实写入领星以下改动（均已过三重复核 + 护栏）：\n${lines}\n\n任一执行失败会立即停止并熔断。确定执行？`,
+        confirmText: "确认执行", danger: true, icon: "⚠",
+      });
+      if (!ok) return;
+    }
+    setBusy(true);
+    try {
+      const r = await api.post("/lingxing/operate/tickets/batch", { action, ids: chosenIds });
+      const fails = (r.data.results || []).filter((x: any) => !x.ok);
+      toast(fails.length ? "warn" : "success", `批量${action === "confirm" ? "执行" : "驳回"}：成功 ${r.data.done}/${r.data.total}`);
+      for (const f of fails) toast("error", `${f.id}：${f.error}`);
+      setChecked({}); await refreshTickets(); await reloadLx();
+      if (sel) void openTicket(sel.id, true);
+    } catch (e: any) { toast("error", humanErr(e)); } finally { setBusy(false); }
+  }
+
+  const nameOf = (t: any) => t.intent?.target_name || t.intent?.campaign_name || t.intent?.target_id || t.intent?.campaign_id || t.id;
+  const changeOf = (t: any) => t.intent?.keyword_text
+    ? `新增「${t.intent.keyword_text}」${matchLabel(t.intent.match_type)}` : fmtChange(t.intent?.change, curOf(t.intent?.sid));
+  const storeName = (sid: any) => sellers.find((x) => String(x.sid) === String(sid))?.name || sid;
 
   return (
-    <div>
-      {/* circuit breaker tripped */}
+    <div className="dsx-stack lxt">
       {status?.circuit_reason && (
-        <div className="card" style={{ padding: "10px 12px", marginBottom: 10, border: "1px solid var(--red)", background: "color-mix(in srgb, var(--red) 8%, transparent)" }}>
-          <span style={{ fontSize: 11, color: "var(--red)", fontWeight: 600 }}>⚠ 熔断已触发：</span>
-          <span style={{ fontSize: 11, color: "var(--t2)" }}> {status.circuit_reason}</span>
-          <span style={{ fontSize: 10, color: "var(--t3)" }}>（重新开启操作开关即确认并清除）</span>
-        </div>
+        <Notice tone="bad"><b>熔断已触发：</b>{status.circuit_reason}　重新开启操作开关即确认并清除。</Notice>
       )}
 
-      {/* operate switch (danger) */}
-      <div className="card" style={{ padding: 12, marginBottom: 10, border: active ? "1px solid var(--red)" : "1px solid var(--b)" }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-          <div style={{ fontSize: 12, fontWeight: 600, color: active ? "var(--red)" : "var(--t)" }}>
-            操作开关：{active ? "已开启（可写）" : "关闭（只读）"}
+      {/* 写操作开关：这一页唯一的「危险」开关，单独一张卡，开着的时候整张卡变成警示色 */}
+      <section className={"dsx-card lxt-switch" + (active ? " on" : "")}>
+        <div className="lxt-switch-main">
+          <span className="lxt-switch-ic"><Icon name={active ? "mode-full" : "mode-readonly"} size={18} /></span>
+          <div>
+            <div className="lxt-switch-title">写操作开关 · {active ? "已开启，可以写入领星" : "关闭，只读"}</div>
+            <div className="lxt-switch-desc">
+              {active ? <>剩余 <b className="dsx-num">{fmtDur(remain)}</b> 后自动关闭。</> : "要执行工单时再打开，开启后限时自动关闭。"}
+              {!status?.master_enabled && " 注意：数据总开关没开，写操作仍会被拦截。"}
+            </div>
           </div>
-          {active && <span style={{ fontSize: 11, color: "var(--amber)" }}>剩余 {fmtDur(remain)} 后自动关闭</span>}
-          <span style={{ marginLeft: "auto" }}>
-            {active
-              ? <Btn onClick={() => toggleOperate(false)} disabled={busy}>关闭操作</Btn>
-              : <Btn danger onClick={async () => { if (await confirm({ title: "开启操作开关", message: "开启后进入可写态（写操作仍需三重复核 + 护栏 + 人工确认）。确定开启？", confirmText: "开启", danger: true, icon: "⚠" })) toggleOperate(true); }} disabled={busy}>开启操作领星</Btn>}
-          </span>
         </div>
-        <div style={{ fontSize: 10, color: "var(--t3)", marginTop: 8 }}>
-          每一笔写操作都必须：① 三重独立复核全过 → ② 确定性护栏（白名单/幅度上限）→ ③ 你人工点确认 → 才执行；执行前抓回滚快照，失败自动熔断。{!status?.master_enabled && " （注意：总开关未开启，写操作仍会被拦截）"}
+        <ol className="lxt-gates" aria-label="每一笔写操作都要过的关">
+          <li><b>1</b>三重独立复核</li>
+          <li><b>2</b>确定性护栏</li>
+          <li><b>3</b>你人工确认</li>
+          <li className="end" title="执行前先抓回滚快照，失败自动熔断"><Icon name="step-ok" size={13} />执行</li>
+        </ol>
+        <div className="lxt-switch-act">
+          {active
+            ? <Button onClick={() => toggleOperate(false)} disabled={busy}>关闭</Button>
+            : <Button kind="danger" onClick={async () => { if (await confirm({ title: "开启操作开关", message: "开启后进入可写态（写操作仍需三重复核 + 护栏 + 人工确认）。确定开启？", confirmText: "开启", danger: true, icon: "⚠" })) toggleOperate(true); }} disabled={busy}>开启写操作</Button>}
+        </div>
+      </section>
+
+      <div className="ads-toolbar">
+        <div className="dsx-toolbar-start">
+          <Segmented<string> value={filter} onChange={(v) => setFilter(v)} options={[
+            { value: "", label: "全部", count: tickets.length },
+            ...STATUS_FILTERS.map(([k, l]) => ({ value: k, label: l, count: counts[k] || 0 })),
+          ]} />
+        </div>
+        <div className="dsx-toolbar-end">
+          {runs.length > 0 && (
+            <>
+              <Select<string> icon="assistant" value={runId} onChange={setRunId}
+                label={runId ? `AI 分析 ${fmtTs(runs.find((r) => String(r.id) === runId)?.started_at)}` : "选一次 AI 分析"}
+                options={runs.map((r) => ({ value: String(r.id), label: fmtTs(r.started_at), sub: r.summary?.slice(0, 30) || r.status }))} />
+              <Button onClick={genFromRun} disabled={busy || !runId}>从它生成工单</Button>
+            </>
+          )}
+          <Button kind={showManual ? "secondary" : "primary"} icon={showManual ? "close" : "plus"} onClick={() => setShowManual((v) => !v)}>{showManual ? "收起" : "新建工单"}</Button>
         </div>
       </div>
 
-      {/* generate tickets from a run */}
-      <div className="card" style={{ padding: 12, marginBottom: 10, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-        <span style={{ fontSize: 11, color: "var(--t3)" }}>从分析运行生成工单</span>
-        <SheetSelect value={runId} onChange={setRunId} title="选择分析运行" placeholder="（无运行记录）" style={{ ...inputStyle, minWidth: 220 }}
-          options={runs.map((r) => ({ value: String(r.id), label: `${fmtTs(r.started_at)} · ${r.summary?.slice(0, 20) || r.status}` }))} />
-        <Btn onClick={genFromRun} disabled={busy || !runId}>生成工单（进入复核）</Btn>
-        <span style={{ marginLeft: "auto" }}><Btn onClick={() => setShowManual((v) => !v)}>{showManual ? "收起" : "＋ 新建工单"}</Btn></span>
-        {msg && <span style={{ fontSize: 11, color: "var(--t3)" }}>{msg}</span>}
-      </div>
-
-      {/* manual ticket — dynamic fields per op type */}
       {showManual && (() => {
         const op = opTypes.find((o) => o.key === mForm.op_type);
         return (
-          <div className="card" style={{ padding: 12, marginBottom: 10 }}>
-            <div style={{ fontSize: 11, fontWeight: 600, marginBottom: 8 }}>新建写操作工单（走 三复核 + 护栏 + 人工确认）</div>
-            <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
-              <L t="操作类型"><SheetSelect value={mForm.op_type} onChange={(v) => setMForm({ op_type: v, sid: mForm.sid })} title="操作类型" style={{ ...inputStyle, minWidth: 170 }}
-                options={opTypes.map((o) => ({ value: o.key, label: o.label }))} /></L>
-              <L t="店铺"><SheetSelect value={String(mForm.sid ?? "")} onChange={(v) => mSet("sid", Number(v))} title="选择店铺" style={{ ...inputStyle, minWidth: 140 }}
-                options={sellers.map((s) => ({ value: String(s.sid), label: String(s.name || s.sid) }))} /></L>
+          <Card title="新建写操作工单" desc="提交后自动进复核：三重复核 + 护栏 + 你人工确认，才会执行"
+                actions={<Button kind="primary" onClick={submitManual} disabled={busy || !mForm.sid}>提交进复核</Button>}>
+            <div className="lxt-form">
+              <label>操作类型
+                <Select<string> value={mForm.op_type} onChange={(v) => setMForm({ op_type: v, sid: mForm.sid })}
+                  options={opTypes.map((o) => ({ value: o.key, label: o.label }))} /></label>
+              <label>店铺
+                <Select<string> value={String(mForm.sid ?? "")} onChange={(v) => mSet("sid", Number(v))}
+                  label={storeName(mForm.sid) || "选择店铺"}
+                  options={sellers.map((x) => ({ value: String(x.sid), label: String(x.name || x.sid) }))} /></label>
               {(op?.fields || []).map((f: any) => (
-                <L key={f.name} t={f.label + (f.required ? " *" : "")}>
+                <label key={f.name}>{f.label}{f.required && <span className="lxt-req">*</span>}
                   {f.type === "select"
-                    ? <SheetSelect value={String(mForm[f.name] ?? "")} onChange={(v) => mSet(f.name, v)} title={f.label} placeholder="不改" style={{ ...inputStyle, minWidth: 110 }}
-                        options={f.options.map((o: string) => ({ value: o, label: o || "不改" }))} />
-                    : <input value={mForm[f.name] ?? ""} onChange={(e) => mSet(f.name, e.target.value)}
-                        style={{ ...inputStyle, width: f.type === "number" ? 100 : 150 }} placeholder={f.type === "number" ? "数字" : ""} />}
-                </L>
+                    ? <Select<string> value={String(mForm[f.name] ?? "")} onChange={(v) => mSet(f.name, v)}
+                        label={optionLabel(mForm[f.name] || "")} options={f.options.map((o: string) => ({ value: o, label: optionLabel(o) }))} />
+                    : <input className="dsx-input" value={mForm[f.name] ?? ""} onChange={(e) => mSet(f.name, e.target.value)}
+                        inputMode={f.type === "number" ? "decimal" : undefined} placeholder={f.type === "number" ? "数字" : ""} />}
+                </label>
               ))}
+              <label className="wide">依据 / 理由
+                <input className="dsx-input" value={mForm.rationale ?? ""} onChange={(e) => mSet("rationale", e.target.value)} placeholder="为什么这么做（复核会读）" /></label>
             </div>
-            <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "flex-end" }}>
-              <L t="依据/理由"><input value={mForm.rationale ?? ""} onChange={(e) => mSet("rationale", e.target.value)} style={{ ...inputStyle, width: 420 }} placeholder="为什么这么做（复核会读）" /></L>
-              <Btn primary onClick={submitManual} disabled={busy || !mForm.sid}>提交进复核</Btn>
-            </div>
-            <div style={{ fontSize: 10, color: "var(--t3)", marginTop: 6 }}>
+            <div className="lxt-form-hint">
               {op?.category === "add"
-                ? `加词/否词为新增操作${op?.reversible ? "（回滚=归档该否定词）" : "（不可一键回滚，撤销请到领星暂停/归档）"}；活动/广告组ID 可在「数据浏览」对应数据集查到。`
-                : "改竞价/预算：当前值自动读取真实值算幅度护栏；目标ID 在「数据浏览」SP关键词/定向/广告组里查；回滚以执行前真实值为快照。"}
+                ? `加词 / 否词是新增操作${op?.reversible ? "（回滚 = 归档这个否定词）" : "（不能一键回滚，撤销要去领星暂停或归档）"}；活动 / 广告组 ID 可在「领星工具 → 数据浏览」查到。`
+                : "改竞价 / 预算：当前值自动读取真实值来算幅度护栏；目标 ID 在「领星工具 → 数据浏览」的 SP 关键词 / 定向 / 广告组里查；回滚以执行前的真实值为快照。"}
             </div>
-          </div>
+          </Card>
         );
       })()}
 
-      <div className="lx-split">
-        {/* tickets list */}
-        <div style={{ width: 230 }} className="card lx-side">
-          <div style={{ padding: "8px 10px", fontSize: 10, color: "var(--t3)", borderBottom: "1px solid var(--b)" }}>工单</div>
-          {tickets.length === 0 && <div style={{ padding: 16, fontSize: 11, color: "var(--t3)" }}>暂无</div>}
-          {tickets.map((t) => (
-            <div key={t.id} onClick={() => openTicket(t.id)} style={{
-              padding: "7px 10px", cursor: "pointer", borderBottom: "1px solid var(--b)",
-              background: sel?.id === t.id ? "var(--bg2)" : "transparent",
-            }}>
-              <div style={{ fontSize: 11, display: "flex", justifyContent: "space-between", gap: 6 }}>
-                <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.intent?.target_name || t.intent?.campaign_name || t.intent?.target_id || t.intent?.campaign_id}</span>
-                <TicketStatus s={t.status} />
-              </div>
-              <div style={{ fontSize: 10, color: "var(--t3)" }}>{t.intent?.keyword_text ? `「${t.intent.keyword_text}」${t.intent.match_type || ""}` : fmtChange(t.intent?.change, curOf(t.intent?.sid))}</div>
+      <div className="lxt-split">
+        <Card flush title={filter ? TICKET_STATUS_ZH[filter] || filter : "工单"} desc={`${shown.length} 张`}
+              actions={selectable.length > 0 && (
+                <label className="lxo-check">
+                  <input type="checkbox" checked={chosenIds.length === selectable.length && selectable.length > 0}
+                    onChange={(e) => { const n: Record<string, boolean> = {}; if (e.target.checked) selectable.forEach((t) => { n[t.id] = true; }); setChecked(n); }} />
+                  全选待确认
+                </label>
+              )}>
+          {chosenIds.length > 0 && (
+            <div className="lxt-batch">
+              <span>已选 <b className="dsx-num">{chosenIds.length}</b> 张</span>
+              <Button size="sm" kind="danger" onClick={() => batch("confirm")} disabled={busy || !active}
+                      title={active ? "" : "先开启写操作开关"}>确认执行</Button>
+              <Button size="sm" onClick={() => batch("reject")} disabled={busy}>驳回</Button>
             </div>
-          ))}
-        </div>
+          )}
+          {shown.length === 0 ? <EmptyState compact icon="todo" title={filter ? "这个状态下没有工单" : "还没有工单"} desc={filter ? undefined : "在「广告 → 优化建议」里勾选建议生成，或者点右上角新建。"} /> : (
+            <ul className="lxt-list">
+              {shown.map((t) => (
+                <li key={t.id} className={sel?.id === t.id ? "on" : ""}>
+                  <span className="lxt-list-check">
+                    {t.status === "awaiting_human" && (
+                      <input type="checkbox" checked={!!checked[t.id]} onClick={(e) => e.stopPropagation()}
+                        onChange={(e) => setChecked((c) => ({ ...c, [t.id]: e.target.checked }))} />
+                    )}
+                  </span>
+                  <button className="lxt-list-main" onClick={() => openTicket(t.id)}>
+                    <span className="lxt-list-top">
+                      <span className="lxt-list-name">{nameOf(t)}</span>
+                      <TicketStatus s={t.status} />
+                    </span>
+                    <span className="lxt-list-sub">{t.intent?.op_label ? `${t.intent.op_label} · ` : ""}{changeOf(t)}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Card>
 
-        {/* ticket detail */}
-        <div className="card lx-main">
-          {!sel ? <div style={{ padding: 30, textAlign: "center", color: "var(--t3)", fontSize: 11 }}>选择左侧工单</div> : (
-            <div style={{ padding: 12 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
-                <b style={{ fontSize: 12 }}>{sel.intent?.target_name || sel.intent?.campaign_name || sel.intent?.target_id || sel.intent?.campaign_id}</b>
-                {sel.intent?.op_label && <span style={{ fontSize: 10, color: "var(--t3)", border: "1px solid var(--b)", borderRadius: 3, padding: "1px 5px" }}>{sel.intent.op_label}</span>}
-                <TicketStatus s={sel.status} />
-                <span style={{ fontSize: 11, color: "var(--t3)" }}>店铺 {sel.intent?.sid}</span>
-              </div>
-              <div style={{ fontSize: 11, marginBottom: 8 }}>
-                {sel.intent?.keyword_text
-                  ? <>新增：<b>「{sel.intent.keyword_text}」（{sel.intent.match_type}）</b> 活动 {sel.intent.campaign_id}{sel.intent.ad_group_id ? ` / 组 ${sel.intent.ad_group_id}` : ""}{sel.intent.bid != null ? ` / 竞价 ${fmtBudget(sel.intent.bid, curOf(sel.intent.sid))}` : ""}<br /></>
-                  : <>改动：<b>{fmtChange(sel.intent?.change, curOf(sel.intent?.sid))}</b>（当前 {fmtState(sel.intent?.before, curOf(sel.intent?.sid))}）<br /></>}
-                依据：<span style={{ color: "var(--t2)" }}>{sel.intent?.rationale || "—"}</span>
-              </div>
-
-              {/* guardrails */}
-              <Section title="确定性护栏">
-                {(sel.guardrail?.checks || []).map((c: any, i: number) => (
-                  <div key={i} style={{ fontSize: 11, color: c.ok ? "var(--acc)" : "var(--red)" }}>
-                    {c.ok ? "✓" : "✗"} {c.name} <span style={{ color: "var(--t3)" }}>{c.detail}</span>
+        <section className="dsx-card lxt-detail">
+          {!sel ? <EmptyState icon="todo" title="选一张工单" desc="左边点一张，看它的改动、护栏和三重复核结论。" /> : (
+            <div className="dsx-enter" key={sel.id}>
+              <div className="lxt-d-hd">
+                <div className="lxt-d-title">
+                  <h2>{nameOf(sel)}</h2>
+                  <div className="lxt-d-meta">
+                    <TicketStatus s={sel.status} />
+                    {sel.intent?.op_label && <Pill tone="info">{sel.intent.op_label}</Pill>}
+                    <span className="lxt-d-store"><Icon name="store" size={13} />{storeName(sel.intent?.sid)}</span>
+                    <span className="lxt-d-id dsx-num">#{sel.id}</span>
                   </div>
-                ))}
-              </Section>
+                </div>
+              </div>
 
-              {/* reviews */}
-              <Section title={`三重复核 ${sel.reviews?.approved ? "（全过）" : "（未通过）"}`}>
-                {(sel.reviews?.reviews || []).map((r: any, i: number) => (
-                  <div key={i} style={{ fontSize: 11, marginBottom: 4 }}>
-                    <span style={{ color: r.approve ? "var(--acc)" : "var(--red)" }}>{r.approve ? "批准" : "否决"}</span>
-                    {" · "}<b>{r.reviewer}</b>{r.provider && <span style={{ color: "var(--t3)" }}> [{({ deepseek: "DeepSeek", apimart: "Claude", fallback: "兜底", none: "不可用" } as any)[r.provider] || r.provider}]</span>}{" · 风险 "}{Math.round((r.risk_score ?? 1) * 100)}%
-                    <div style={{ color: "var(--t3)" }}>{r.reasons}</div>
+              <div className="lxt-d-body">
+                {sel.status === "reviewing" ? (
+                  <Notice tone="warn" icon="schedule"><span className="lx-spin-dot" />三重复核在后台进行中，完成后这里自动刷新。</Notice>
+                ) : (
+                  <div className="lxt-change">
+                    {sel.intent?.keyword_text ? (
+                      <>
+                        <div className="lxt-change-row">
+                          <span>{isNegativeMatch(sel.intent.match_type) ? "否定" : "新增"}</span>
+                          <span className="lxt-kw">
+                            <b>「{sel.intent.keyword_text}」</b>
+                            {sel.intent.match_type && (
+                              <span className={"lxt-mt " + (isNegativeMatch(sel.intent.match_type) ? "neg" : "pos")}>{matchLabel(sel.intent.match_type)}</span>
+                            )}
+                          </span>
+                        </div>
+                        <div className="lxt-change-row"><span>位置</span><span className="lxt-where dsx-num">活动 {sel.intent.campaign_id}{sel.intent.ad_group_id ? ` / 组 ${sel.intent.ad_group_id}` : ""}</span></div>
+                        {sel.intent.bid != null && <div className="lxt-change-row"><span>竞价</span><b className="lxt-to dsx-num">{fmtBudget(sel.intent.bid, curOf(sel.intent.sid))}</b></div>}
+                      </>
+                    ) : (
+                      // 每个改了的字段一行：「预算 $30 → $25.5（−15%）」。以前是把「改前全部状态」和
+                      // 「改后」两串字拼在一起，读出来是「开启 · 预算 $30 → 预算 → $25.5」。
+                      changeRows(sel.intent?.before, sel.intent?.change, curOf(sel.intent?.sid)).map((r) => (
+                        <div className="lxt-change-row" key={r.label}>
+                          <span>{r.label}</span>
+                          <span className="lxt-fromto dsx-num">
+                            <span className="lxt-from">{r.from}</span> <span className="lxo-arrow">→</span> <b className="lxt-to">{r.to}</b>
+                            {r.pct != null && <span className={"lxt-pct " + (r.pct < 0 ? "down" : "up")}>{r.pct > 0 ? "+" : "−"}{Math.abs(r.pct).toFixed(0)}%</span>}
+                          </span>
+                        </div>
+                      ))
+                    )}
+                    <div className="lxt-change-row"><span>依据</span><span className="lxt-why">{sel.intent?.rationale || "—"}</span></div>
                   </div>
-                ))}
-              </Section>
+                )}
 
-              {sel.result?.dry_run && (
-                <Section title="预览（将发送的请求）">
-                  <pre style={{ fontSize: 10, color: "var(--t2)", whiteSpace: "pre-wrap" }}>{JSON.stringify(sel.result.body, null, 1)}</pre>
-                </Section>
-              )}
-              {sel.error && <div style={{ color: "var(--red)", fontSize: 11, margin: "6px 0" }}>错误：{sel.error}</div>}
+                {sel.guardrail && (
+                  <div className="lxt-block">
+                    {(() => {
+                      const checks: any[] = sel.guardrail?.checks || [];
+                      const bad = checks.filter((c) => !c.ok).length;
+                      return (
+                        <div className="lxt-block-hd">确定性护栏
+                          <Pill tone={bad ? "bad" : "good"}>{bad ? `${bad} 项没过` : `${checks.length} 项全过`}</Pill>
+                        </div>
+                      );
+                    })()}
+                    <ul className="lxt-checks">
+                      {(sel.guardrail?.checks || []).map((c: any, i: number) => (
+                        <li key={i} className={c.ok ? "ok" : "no"} title={c.name}>
+                          <Icon name={c.ok ? "step-ok" : "step-err"} size={15} />
+                          <span>{checkLabel(c.name)}</span>
+                          {c.detail && <small>{c.detail}</small>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
-              {/* actions */}
-              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
-                <Btn onClick={() => report(sel.id, false)}>预览报告</Btn>
-                <Btn onClick={() => report(sel.id, true)}>下载报告</Btn>
-                {sel.status === "awaiting_human" && <>
-                  <Btn onClick={() => act(sel.id, "confirm", { dry_run: true })} disabled={busy}>预览请求</Btn>
-                  <Btn danger onClick={async () => { if (await confirm({ title: "确认执行写操作", message: `将真实写入领星：${sel.intent?.target_name || sel.intent?.target_id}。已通过三重复核 + 护栏，确定执行？`, confirmText: "确认执行", danger: true, icon: "⚠" })) act(sel.id, "confirm", { dry_run: false }); }} disabled={busy || !active}>确认执行</Btn>
-                  <Btn onClick={() => act(sel.id, "reject")} disabled={busy}>驳回</Btn>
-                  {!active && <span style={{ fontSize: 10, color: "var(--amber)", alignSelf: "center" }}>需先开启操作开关</span>}
-                </>}
-                {sel.status === "executed" && <Btn onClick={async () => { if (await confirm({ title: "回滚操作", message: "回滚到执行前的快照状态？", confirmText: "回滚", danger: true, icon: "⚠" })) act(sel.id, "rollback"); }} disabled={busy || !active}>回滚</Btn>}
+                {sel.reviews && (
+                  <div className="lxt-block">
+                    <div className="lxt-block-hd">三重复核 <Pill tone={sel.reviews?.approved ? "good" : "bad"}>{sel.reviews?.approved ? "全部通过" : "未通过"}</Pill></div>
+                    <div className="lxt-reviews">
+                      {(sel.reviews?.reviews || []).map((r: any, i: number) => (
+                        <div key={i} className={"lxt-review " + (r.approve ? "ok" : "no")}>
+                          <div className="lxt-review-hd">
+                            <b>{r.reviewer}</b>
+                            <Pill tone={r.approve ? "good" : "bad"}>{r.approve ? "批准" : "否决"}</Pill>
+                          </div>
+                          <div className="lxt-review-meta">
+                            {r.provider && <span>{({ "ivyea-agent": "IvyeaAgent", fallback: "IvyeaAgent", none: "不可用" } as any)[r.provider] || r.provider}</span>}
+                            <span>风险 <b className={"dsx-num lxt-risk is-" + riskTone(r.risk_score)}>{Math.round((r.risk_score ?? 1) * 100)}%</b></span>
+                          </div>
+                          {r.reasons && <div className="lxt-review-why">{r.reasons}</div>}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {sel.result?.dry_run && (
+                  <div className="lxt-block">
+                    <div className="lxt-block-hd">预览：将发送的请求</div>
+                    <pre className="lxt-pre">{JSON.stringify(sel.result.body, null, 1)}</pre>
+                  </div>
+                )}
+                {sel.error && <Notice tone="bad">出错：{sel.error}</Notice>}
+              </div>
+
+              <div className="lxt-d-foot">
+                <div className="lxt-d-foot-start">
+                  <Button size="sm" kind="ghost" icon="preview" onClick={() => report(sel.id, false)}>预览报告</Button>
+                  <Button size="sm" kind="ghost" icon="download" onClick={() => report(sel.id, true)}>下载报告</Button>
+                </div>
+                <div className="lxt-d-foot-end">
+                  {sel.status === "awaiting_human" && <>
+                    {!active && <span className="lxt-need">要先开启写操作开关</span>}
+                    <Button onClick={() => act(sel.id, "reject", {}, "已驳回")} disabled={busy}>驳回</Button>
+                    <Button onClick={() => act(sel.id, "confirm", { dry_run: true })} disabled={busy}>预览请求</Button>
+                    <Button kind="primary" onClick={async () => { if (await confirm({ title: "确认执行写操作", message: `将真实写入领星：${sel.intent?.target_name || sel.intent?.target_id}。已通过三重复核 + 护栏，确定执行？`, confirmText: "确认执行", danger: true, icon: "⚠" })) act(sel.id, "confirm", { dry_run: false }, "已执行"); }} disabled={busy || !active}>确认执行</Button>
+                  </>}
+                  {sel.status === "executed" && <Button kind="danger" onClick={async () => { if (await confirm({ title: "回滚操作", message: "回滚到执行前的快照状态？", confirmText: "回滚", danger: true, icon: "⚠" })) act(sel.id, "rollback", {}, "已回滚"); }} disabled={busy || !active}>回滚</Button>}
+                </div>
               </div>
             </div>
           )}
-        </div>
+        </section>
       </div>
     </div>
   );
 }
 
-function Section({ title, children }: any) {
-  return (
-    <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid var(--b)" }}>
-      <div style={{ fontSize: 10, color: "var(--t3)", marginBottom: 4 }}>{title}</div>{children}
-    </div>
-  );
-}
-function TicketStatus({ s }: { s: string }) {
-  const map: Record<string, string> = {
-    awaiting_human: "var(--amber)", executed: "var(--acc)", rolled_back: "var(--blue)",
-    guardrail_blocked: "var(--red)", review_rejected: "var(--red)", rejected: "var(--t3)", failed: "var(--red)",
-  };
-  const zh: Record<string, string> = {
-    reviewing: "复核中", awaiting_human: "待确认", executed: "已执行", rolled_back: "已回滚",
-    guardrail_blocked: "护栏拦截", review_rejected: "复核否决", rejected: "已驳回", failed: "失败", executing: "执行中",
-  };
-  return <span style={{ fontSize: 10, color: map[s] || "var(--t3)" }}>{zh[s] || s}</span>;
-}
 function numField(o: any): [string, any] {
   if (o?.daily_budget != null) return ["预算", o.daily_budget];
   if (o?.bid != null) return ["竞价", o.bid];
@@ -276,14 +424,24 @@ function numField(o: any): [string, any] {
 function fmtChange(c: any, cur?: Cur) {
   if (!c) return "—";
   const a = []; const [lbl, v] = numField(c);
-  if (v != null) a.push(`${lbl}→${fmtBudget(v, cur)}`);
-  if (c.state) a.push(`状态→${c.state}`);
+  if (v != null) a.push(`${lbl} → ${fmtBudget(v, cur)}`);
+  if (c.state) a.push(`状态 → ${c.state === "paused" ? "暂停" : c.state === "enabled" ? "开启" : c.state}`);
   return a.join(" / ") || "—";
 }
-function fmtState(o: any, cur?: Cur) { if (!o) return "—"; const a = []; if (o.state) a.push(o.state); const [, v] = numField(o); if (v != null) a.push(fmtBudget(v, cur)); return a.join(" / ") || "—"; }
-function L({ t, children }: { t: string; children: any }) {
-  return <div style={{ display: "grid", gap: 3, fontSize: 10, color: "var(--t3)" }}><span>{t}</span>{children}</div>;
+/** 改动拆成一行一个字段：标签 / 原值 / 新值 / 涨跌幅。 */
+function changeRows(before: any, change: any, cur?: Cur): { label: string; from: string; to: string; pct: number | null }[] {
+  if (!change) return [{ label: "改动", from: "—", to: "—", pct: null }];
+  const rows: { label: string; from: string; to: string; pct: number | null }[] = [];
+  const [lbl, v] = numField(change);
+  if (v != null) {
+    const [, old] = numField(before || {});
+    const o = old != null ? Number(old) : NaN, n = Number(v);
+    rows.push({ label: lbl, from: old != null ? fmtBudget(old, cur) : "—", to: fmtBudget(v, cur),
+                pct: Number.isFinite(o) && o > 0 && Number.isFinite(n) ? (n - o) / o * 100 : null });
+  }
+  if (change.state) {
+    const st = (x: any) => (x === "paused" ? "暂停" : x === "enabled" ? "开启" : x || "—");
+    rows.push({ label: "状态", from: st(before?.state), to: st(change.state), pct: null });
+  }
+  return rows.length ? rows : [{ label: "改动", from: "—", to: "—", pct: null }];
 }
-function fmtDur(s: number) { const m = Math.floor(s / 60); return m >= 60 ? `${Math.floor(m / 60)}h${m % 60}m` : `${m}m`; }
-function fmtTs(ts?: string) { if (!ts) return "—"; try { return new Date(ts).toLocaleString("zh-CN", { hour12: false }); } catch { return ts; } }
-function humanErr(e: any): string { return e?.response?.data?.detail || e?.message || "请求失败"; }

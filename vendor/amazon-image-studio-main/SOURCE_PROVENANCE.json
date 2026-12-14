@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/Ali-Aria/amazon-image-studio",
+  "retrieval": "main branch source archive supplied by parent integration task",
+  "recordedAt": "2026-12-07T17:06:28.312547+00:00",
+  "commit": "unverified; archive not proven to exact commit",
+  "sha256": {
+    "LICENSE": "93a63e37435bd6610144cb34069e8c4c22c254a5f19c12759703006bbb4b854a",
+    "README.md": "121b7709609a44a00530613663c5020a0a834a435f4be85a650c41aea91de03d",
+    "package.json": "6d001e07ff54f32a3d52e486e2308444b16fc428b3b7e77bb86018cfbf2e39d9"
+  },
+  "notice": "Checksums describe supplied source files; package.json and README unchanged by frontend adaptation."
+}

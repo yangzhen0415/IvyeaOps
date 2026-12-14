@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import Sidebar from '../sidebar/view/Sidebar';
 import MainContent from '../main-content/view/MainContent';
-import CommandPalette from '../command-palette/CommandPalette';
+import CommandPalette from '../command-palette/CommandPaletteHost';
 import { useWebSocket } from '../../contexts/WebSocketContext';
 import { PaletteOpsProvider, usePaletteOpsRegister } from '../../contexts/PaletteOpsContext';
 import { useDeviceSettings } from '../../hooks/useDeviceSettings';
@@ -206,7 +206,7 @@ function AppContentInner() {
     <div className="fixed inset-0 flex bg-background" style={{ bottom: 'var(--keyboard-height, 0px)' }}>
       {!isMobile ? (
         <div className="h-full flex-shrink-0 border-r border-border/50">
-          <Sidebar {...sidebarSharedProps} />
+          <Sidebar {...sidebarSharedProps} processingSessions={processingSessions} />
         </div>
       ) : (
         <div
@@ -232,13 +232,15 @@ function AppContentInner() {
             onClick={(event) => event.stopPropagation()}
             onTouchStart={(event) => event.stopPropagation()}
           >
-            <Sidebar {...sidebarSharedProps} />
+            <Sidebar {...sidebarSharedProps} processingSessions={processingSessions} />
           </div>
         </div>
       )}
 
       <div className="flex min-w-0 flex-1 flex-col">
         <MainContent
+          projects={sidebarSharedProps.projects}
+          onOpenProject={sidebarSharedProps.onProjectSelect}
           selectedProject={selectedProject}
           selectedSession={selectedSession}
           activeTab={activeTab}

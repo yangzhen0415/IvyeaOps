@@ -1,3 +1,6 @@
+import MarketplacePicker from "../../components/MarketplacePicker";
+import { Button, MetaItem, Notice, PageHeader, Segmented } from "../../components/ds";
+import Icon from "../../components/Icon";
 import { useEffect, useRef, useState } from "react";
 import {
   streamPlaybook,
@@ -19,6 +22,9 @@ import {
 } from "../../lib/reportFormat";
 import { getDataSource, setDataSource, dataSourceMeta, type DataSourceId } from "../../lib/dataSource";
 import DataSourcePicker from "../../components/DataSourcePicker";
+import { useCrossCheck } from "../../components/CrossCheck";
+import CrossProgress, { type CrossState, crossReducer } from "../../components/CrossProgress";
+import { FLAG_URL } from "../../lib/marketplaces";
 import DeepAnalysisPanel, { type DeepAnalysisType } from "../../components/DeepAnalysisPanel";
 
 interface LocalHistoryEntry {
@@ -29,6 +35,7 @@ interface LocalHistoryEntry {
   price: string;
   cost: string;
   provider: string;
+  data_source: string;
   elapsedS: number;
   ts: number;
   report: string;
@@ -38,7 +45,6 @@ function toLocal(e: HistoryEntry): LocalHistoryEntry {
   return { ...e, elapsedS: e.elapsed_s };
 }
 
-const FLAG_URL = (code: string) => `https://flagcdn.com/w20/${code === "UK" ? "gb" : code.toLowerCase()}.png`;
 const MARKETPLACES: { code: string; name: string }[] = [
   { code: "US", name: "美国" },
   { code: "UK", name: "英国" },
@@ -98,11 +104,16 @@ export default function Playbook() {
   const [marketplace, setMarketplace] = useState("US");
   const [dataSource, setDataSourceState] = useState<DataSourceId>(getDataSource);
   const changeDataSource = (id: DataSourceId) => { setDataSource(id); setDataSourceState(id); };
-  const dsReady = dataSourceMeta(dataSource).ready;
+  const dsReady = dataSourceMeta(dataSource, "playbook").ready;
+  const cc = useCrossCheck("playbook", dataSource, dataSourceMeta(dataSource, "playbook").name, mode);
+  const [cross, setCross] = useState<CrossState | null>(null);
+  const submitting = useRef(false);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [progress, setProgress] = useState<ProgressItem | null>(null);
   const [provider, setProvider] = useState("");
+  const [actualDataSource, setActualDataSource] = useState<DataSourceId>(dataSource);
+  const [actualSourceLabel, setActualSourceLabel] = useState(dataSourceMeta(dataSource, "playbook").name);
   const [attemptingProvider, setAttemptingProvider] = useState("");
   const [report, setReport] = useState("");
   const [warnings, setWarnings] = useState<string[]>([]);
@@ -160,6 +171,13 @@ export default function Playbook() {
   const handleSubmit = async () => {
     if (!query.trim() || !price.trim() || phase === "collecting" || phase === "synthesizing") return;
     if (!dsReady) return;  // selected data source not wired yet — button is disabled
+    // 配了两家以上时先问「只用一家 / 交叉验证」（记住过就不问）；取消 = 不生成。
+    // 等待期间 phase 还没变，双击 / 连按回车会再进来一次：先同步上锁
+    if (submitting.current) return;
+    submitting.current = true;
+    let crossSources: string[] | null;
+    try { crossSources = await cc.resolve(); } finally { submitting.current = false; }
+    if (crossSources === null) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -169,20 +187,29 @@ export default function Playbook() {
     setReport("");
     setWarnings([]);
     setProvider("");
+    setActualDataSource(dataSource);
+    setActualSourceLabel(dataSourceMeta(dataSource, "playbook").name);
     setAttemptingProvider("");
     setElapsedS(null);
     setErrorMsg("");
+    setCross(null);
 
     try {
       await streamPlaybook(
-        { mode, query: query.trim(), marketplace, price: price.trim(), cost: cost.trim() },
+        { mode, query: query.trim(), marketplace, price: price.trim(), cost: cost.trim(), data_source: dataSource,
+          cross_sources: crossSources },
         (evt: SseEvent) => {
           if (evt.type === "phase") {
             setPhase(evt.phase as Phase);
           } else if (evt.type === "progress") {
             setProgress({ step: evt.step, done: evt.done, total: evt.total });
+          } else if (evt.type === "crosscheck") {
+            setCross((c) => crossReducer(c, evt));
           } else if (evt.type === "attempt") {
             setAttemptingProvider(evt.provider);
+          } else if (evt.type === "source") {
+            setActualDataSource(evt.actual as DataSourceId);
+            setActualSourceLabel(evt.label);
           } else if (evt.type === "token") {
             setProvider(evt.provider);
             setReport((r) => r + evt.text);
@@ -193,6 +220,8 @@ export default function Playbook() {
             setPhase("error");
           } else if (evt.type === "done") {
             setProvider(evt.provider);
+            if (evt.data_source) setActualDataSource(evt.data_source as DataSourceId);
+            if (evt.data_source_label) setActualSourceLabel(evt.data_source_label);
             setElapsedS(evt.elapsed_s);
             setPhase("done");
           }
@@ -203,7 +232,7 @@ export default function Playbook() {
       if (err?.name !== "AbortError") {
         const raw = String(err?.message || err);
         const friendly = /network error|Failed to fetch|TypeError/i.test(raw)
-          ? "与服务器的连接中断。常见原因：(1) AI 合成耗时过长被反代掐断；(2) Sorftime 暂不可用导致采集失败；(3) 服务端 502/503。请检查 IvyeaOps 服务日志，或稍后重试。"
+          ? `与服务器的连接中断。常见原因：(1) AI 合成耗时过长被反代掐断；(2) ${actualSourceLabel} 暂不可用导致采集失败；(3) 服务端 502/503。请检查 IvyeaOps 服务日志，或稍后重试。`
           : raw;
         setErrorMsg(friendly);
         setPhase("error");
@@ -244,6 +273,7 @@ export default function Playbook() {
       meta: [
         `🛠 ${query}`,
         `🌍 ${marketplace}`,
+        `📊 ${actualSourceLabel}`,
         `💲 目标价 ${price}`,
         ...(provider ? [`🤖 ${provider}`] : []),
         ...(elapsedS !== null ? [`⏱ ${elapsedS}s`] : []),
@@ -264,7 +294,7 @@ export default function Playbook() {
     const apiEntry: HistoryEntry = {
       id: ts.toString(),
       mode, query, marketplace, price, cost,
-      provider, elapsed_s: elapsedS ?? 0,
+      provider, data_source: actualDataSource, elapsed_s: elapsedS ?? 0,
       ts, report,
     };
     saveHistoryEntry(apiEntry).catch(() => {});
@@ -279,6 +309,11 @@ export default function Playbook() {
     setPrice(entry.price);
     setCost(entry.cost);
     setProvider(entry.provider);
+    const loadedSource = (entry.data_source || "sorftime") as DataSourceId;
+    setDataSource(loadedSource);
+    setDataSourceState(loadedSource);
+    setActualDataSource(loadedSource);
+    setActualSourceLabel(dataSourceMeta(loadedSource, "playbook").name);
     setElapsedS(entry.elapsedS);
     setReport(entry.report);
     setPhase("done");
@@ -305,150 +340,77 @@ export default function Playbook() {
     : phase === "synthesizing" ? 100 : 15;
 
   return (
-    <div className="market-page">
-      {/* Header row */}
-      <div className="market-header">
-        <span className="market-title">
-          <span className="market-title-icon">◎</span>
-          亚马逊打法推荐
-        </span>
+    <div className="market-page mkx dsx-enter">
+      {cc.dialog}
+      <PageHeader title="打法推荐"
+        meta={isRunning ? <MetaItem tone="warn">生成中 · <span className="dsx-num">{liveTimer}s</span></MetaItem> : <MetaItem>给一个产品和目标售价，生成纯白帽的站内打法手册</MetaItem>}
+        actions={<Button kind="ghost" icon="history" onClick={() => setHistoryOpen((o) => !o)}>历史{history.length > 0 && <span className="dsx-num"> {history.length}</span>}</Button>} />
 
-        <div className="market-mode-toggle">
-          {(["keyword", "asin"] as PlaybookMode[]).map((m) => (
-            <button
-              key={m}
-              onClick={() => { setMode(m); setQuery(""); }}
-              disabled={isRunning}
-              className={"market-mode-btn" + (mode === m ? " active" : "")}
-            >
-              {m === "keyword" ? "产品名/类目词" : "竞品ASIN"}
-            </button>
-          ))}
-        </div>
-
-        {isRunning && (
-          <span className="market-live-badge">
-            <span className="market-live-dot" />
-            {liveTimer}s
-          </span>
-        )}
-
-        <button
-          className={"market-history-btn" + (historyOpen ? " active" : "")}
-          onClick={() => setHistoryOpen((o) => !o)}
-          title="历史记录"
-        >
-          历史
-          {history.length > 0 && <span className="market-history-count">{history.length}</span>}
-        </button>
-      </div>
-
-      {/* Input row */}
-      <div className="market-input-row playbook-input-row">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
-          placeholder={mode === "keyword" ? "产品名或类目词，如 wireless earbuds" : "竞品 ASIN，如 B08N5WRWNW"}
-          disabled={isRunning}
-          className="market-query-input"
-        />
-        <input
-          value={price}
-          onChange={(e) => setPrice(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
-          placeholder="目标售价 $"
-          inputMode="decimal"
-          disabled={isRunning}
-          className="market-query-input playbook-num-input"
-          title="目标售价（必填，USD）"
-        />
-        <input
-          value={cost}
-          onChange={(e) => setCost(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
-          placeholder="成本(选填)"
-          inputMode="decimal"
-          disabled={isRunning}
-          className="market-query-input playbook-num-input"
-          title="单件成本估算（选填：采购+头程+FBA，用于利润/ACOS 测算）"
-        />
-
-        {/* Data source picker (Sorftime active; SIF / 卖家精灵 即将支持) */}
-        <DataSourcePicker value={dataSource} onChange={changeDataSource} disabled={isRunning} />
-
-        {/* Marketplace picker */}
-        <div className="market-mkt-wrap" ref={pickerRef}>
-          <button
-            className="market-mkt-btn"
-            disabled={isRunning}
-            onClick={() => setPickerOpen((o) => !o)}
-            title="选择站点"
-          >
-            <span className="market-mkt-flag"><img src={FLAG_URL(currentMkt.code)} alt={currentMkt.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-            <span className="market-mkt-code">{currentMkt.code}</span>
-            <span className="market-mkt-arrow">{pickerOpen ? "▴" : "▾"}</span>
-          </button>
-          {pickerOpen && (
-            <div className="market-mkt-dropdown hide-mobile-picker">
-              {MARKETPLACES.map((m) => (
-                <button
-                  key={m.code}
-                  className={"market-mkt-option" + (marketplace === m.code ? " active" : "")}
-                  onClick={() => { setMarketplace(m.code); setPickerOpen(false); }}
-                >
-                  <span><img src={FLAG_URL(m.code)} alt={m.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-                  <span className="market-mkt-option-code">{m.code}</span>
-                  <span className="market-mkt-option-name">{m.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {isRunning ? (
-          <button onClick={handleStop} className="market-btn market-btn-stop">停止</button>
-        ) : (
-          <button
-            onClick={handleSubmit}
-            disabled={!query.trim() || !price.trim() || !dsReady}
-            title={!dsReady ? `数据源「${dataSourceMeta(dataSource).name}」即将支持，请切回 Sorftime` : undefined}
-            className="market-btn market-btn-submit"
-          >
-            生成打法
-          </button>
-        )}
-      </div>
-
-      {!dsReady && (
-        <div className="market-error" style={{ marginTop: 8 }}>
-          数据源「{dataSourceMeta(dataSource).name}」即将支持，打法推荐暂仅支持 Sorftime——请在上方切回 <b>Sorftime</b> 后生成。
-        </div>
-      )}
-
-      {/* Mobile bottom sheet picker */}
-      {pickerOpen && (
-        <div className="show-mobile-picker">
-          <div className="market-sheet-backdrop" onClick={() => setPickerOpen(false)} />
-          <div className="market-sheet">
-            <div className="market-sheet-handle" />
-            <div className="market-sheet-title">选择站点</div>
-            <div className="market-sheet-grid">
-              {MARKETPLACES.map((m) => (
-                <button
-                  key={m.code}
-                  className={"market-sheet-item" + (marketplace === m.code ? " active" : "")}
-                  onClick={() => { setMarketplace(m.code); setPickerOpen(false); }}
-                >
-                  <span className="market-sheet-flag"><img src={FLAG_URL(m.code)} alt={m.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-                  <span className="market-sheet-code">{m.code}</span>
-                  <span className="market-sheet-name">{m.name}</span>
-                </button>
-              ))}
-            </div>
+      <section className="dsx-card mkx-hero">
+        <div className="mkx-top">
+          <Segmented<typeof mode> value={mode} onChange={(m) => { if (!isRunning) { setMode(m); setQuery(""); } }} options={[
+            { value: "keyword", label: "产品名 / 类目词" }, { value: "asin", label: "竞品 ASIN" },
+          ]} />
+          <div className="mkx-src">
+            <DataSourcePicker value={dataSource} onChange={changeDataSource} disabled={isRunning} surface="playbook" />
+            <MarketplacePicker value={marketplace} onChange={setMarketplace} options={MARKETPLACES} />
           </div>
         </div>
-      )}
+        <div className="mkx-row">
+          <span className="dsx-search mkx-q">
+            <Icon name="search" size={17} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+              placeholder={mode === "keyword" ? "产品名或类目词，如 wireless earbuds" : "竞品 ASIN，如 B08N5WRWNW"}
+              disabled={isRunning}
+              className="dsx-input"
+            />
+          </span>
+          <label className="mkx-num"><span>目标售价</span><input
+            value={price}
+            onChange={(e) => setPrice(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+            placeholder="$ 必填"
+            inputMode="decimal"
+            disabled={isRunning}
+            className="dsx-input dsx-num"
+            title="目标售价（必填，USD）"
+          /></label>
+          <label className="mkx-num"><span>单件成本</span><input
+            value={cost}
+            onChange={(e) => setCost(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+            placeholder="选填"
+            inputMode="decimal"
+            disabled={isRunning}
+            className="dsx-input dsx-num"
+            title="单件成本估算（选填：采购+头程+FBA，用于利润/ACOS 测算）"
+          /></label>
+          {isRunning ? (
+            <Button kind="danger" onClick={handleStop}>停止</Button>
+          ) : (
+            <>
+              {cc.chip}
+              <Button kind="primary" onClick={handleSubmit} disabled={!query.trim() || !price.trim() || !dsReady}
+                      title={!dsReady ? `数据源「${dataSourceMeta(dataSource, "playbook").name}」当前不可用` : undefined}>生成打法</Button>
+            </>
+          )}
+        </div>
+        {phase === "idle" && !report && (
+          <div className="mkx-ex">
+            <span>试试</span>
+            {EXAMPLE_QUERIES[mode].map((ex) => (
+              <button key={ex} onClick={() => setQuery(ex)}>{ex}</button>
+            ))}
+            <span className="mkx-ex-hint">只用站内流量，纯白帽</span>
+          </div>
+        )}
+        {!dsReady && (
+          <Notice tone="warn">数据源「{dataSourceMeta(dataSource, "playbook").name}」当前不可用于打法推荐：{dataSourceMeta(dataSource, "playbook").note || "请切换数据源"}。</Notice>
+        )}
+      </section>
 
       {/* Progress */}
       {isRunning && (
@@ -458,7 +420,7 @@ export default function Playbook() {
               {phase === "collecting"
                 ? progress
                   ? `采集中 · ${progress.step}（${progress.done}/${progress.total}）`
-                  : "连接 Sorftime…"
+                  : `连接 ${actualSourceLabel}…`
                 : `AI 合成中${provider ? `（${provider}）` : ""}…`}
             </span>
             <span className="market-progress-pct">
@@ -471,13 +433,10 @@ export default function Playbook() {
               style={{ width: `${progressPct}%` }}
             />
           </div>
+          {cross && <CrossProgress state={cross} />}
           {phase === "synthesizing" && !report && attemptingProvider && liveTimer >= 20 && (
             <div className="market-progress-hint">
-              ⏳ 正在调用 <code>{attemptingProvider}</code>
-              {attemptingProvider === "apimart"
-                ? "（API 流式，正常 5-15s 内会有首字）"
-                : "（本机 CLI，整段缓冲，单次通常 1-3 分钟；超时会自动回退下一个提供商）"}
-              ，已等待 {liveTimer}s …
+              主脑正在写，整篇通常 2-6 分钟。已等待 {liveTimer}s
             </div>
           )}
         </div>
@@ -501,7 +460,7 @@ export default function Playbook() {
           <div className="market-report-toolbar">
             <span className="market-report-meta">
               {phase === "done" && elapsedS !== null
-                ? `${provider} · ${elapsedS}s · ${query} · $${price}`
+                ? `数据：${actualSourceLabel} · AI：${provider} · ${elapsedS}s · ${query} · $${price}`
                 : phase === "synthesizing"
                   ? `${provider || "AI"} 生成中…`
                   : ""}
@@ -570,24 +529,6 @@ export default function Playbook() {
       )}
 
       {/* Empty state */}
-      {phase === "idle" && !report && (
-        <div className="market-empty">
-          <div className="market-empty-icon">◎</div>
-          <div className="market-empty-title">
-            输入{mode === "keyword" ? "产品名/类目词" : "竞品 ASIN"}与目标售价，生成纯白帽站内打法手册
-          </div>
-          <div className="market-empty-chips">
-            {EXAMPLE_QUERIES[mode].map((ex) => (
-              <button key={ex} className="market-example-chip" onClick={() => setQuery(ex)}>
-                {ex}
-              </button>
-            ))}
-          </div>
-          <div className="market-empty-hint">
-            数据来源：Sorftime MCP &nbsp;·&nbsp; AI：Hermes 优先 &nbsp;·&nbsp; 仅站内流量 · 纯白帽
-          </div>
-        </div>
-      )}
 
       {/* History drawer backdrop */}
       {historyOpen && (
@@ -628,6 +569,7 @@ export default function Playbook() {
                     <span><img src={FLAG_URL(mkt?.code || "US")} alt="" style={{width:16,height:12,verticalAlign:"middle"}} /> {entry.marketplace}</span>
                     {entry.price && <span>${entry.price}</span>}
                     {entry.provider && <span>{entry.provider}</span>}
+                    <span>数据：{dataSourceMeta((entry.data_source || "sorftime") as DataSourceId, "playbook").name}</span>
                     <span className="market-history-item-time">{relativeTime(entry.ts)}</span>
                   </div>
                 </div>

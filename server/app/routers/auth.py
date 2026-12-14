@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from pydantic import BaseModel
 
 from app.core.config import settings
+from app.core import audit
 from app.core.security import (
     ADMIN_ID,
     hash_password,
@@ -57,11 +58,11 @@ def _login_ok(key: str) -> None:
     _LOGIN_FAILS.pop(key, None)
 
 
-def _set_cookie(response: Response, token: str) -> None:
+def _set_cookie(response: Response, token: str, remember: bool = True) -> None:
     response.set_cookie(
         key=settings.session_cookie_name,
         value=token,
-        max_age=settings.session_max_age_seconds,
+        max_age=settings.session_max_age_seconds if remember else None,
         httponly=True,
         samesite="lax",
         secure=bool(settings.cookie_domain),
@@ -73,6 +74,7 @@ def _set_cookie(response: Response, token: str) -> None:
 class LoginBody(BaseModel):
     username: str            # admin username OR a registered user's email
     password: str
+    remember: bool = True
 
 
 class LoginOk(BaseModel):
@@ -86,14 +88,25 @@ class LoginOk(BaseModel):
 def login(body: LoginBody, response: Response, request: Request) -> LoginOk:
     from app.core import hub_settings as _hs
     key = _client_key(request)
-    _login_guard(key)
     account = body.username.strip()
+    # Never log an unrecognised login string (it may be a pasted password).
+    def login_event(outcome, uid=None, name=None):
+        audit.record("auth", "login", outcome=outcome,
+                     actor_id=str(uid) if uid is not None else None,
+                     actor_name=name or "未验证账号",
+                     target=request.client.host if request.client else "")
+    try:
+        _login_guard(key)
+    except HTTPException:
+        login_event("denied")
+        raise
 
     # Admin path (env / hub_settings password).
     effective_hash = _hs.get("password_hash") or settings.admin_password_hash
     if account == settings.admin_user and verify_password(body.password, effective_hash):
         _login_ok(key)
-        _set_cookie(response, issue_session(ADMIN_ID, "admin"))
+        _set_cookie(response, issue_session(ADMIN_ID, "admin"), body.remember)
+        login_event("ok", ADMIN_ID, settings.admin_user)
         return LoginOk(username=settings.admin_user, role="admin")
 
     # Registered-user path (email + password, must be active).
@@ -101,9 +114,11 @@ def login(body: LoginBody, response: Response, request: Request) -> LoginOk:
         u = users_service.verify_login(account, body.password)
     except ValueError as e:
         _login_fail(key)
+        login_event("failed", name=settings.admin_user if account == settings.admin_user else None)
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
     _login_ok(key)
-    _set_cookie(response, issue_session(u["id"], u.get("role", "user")))
+    _set_cookie(response, issue_session(u["id"], u.get("role", "user")), body.remember)
+    login_event("ok", u["id"], u["email"])
     return LoginOk(
         username=u["email"],
         role=u.get("role", "user"),
@@ -120,7 +135,8 @@ class RegisterBody(BaseModel):
 @router.post("/register")
 def register(body: RegisterBody) -> dict:
     try:
-        users_service.create_user(body.email, body.password)
+        registered = users_service.create_user(body.email, body.password)
+        audit.record("auth", "register", actor_id=str(registered["id"]), actor_name=registered["email"])
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return {"ok": True, "message": "注册成功，待管理员审批后即可登录"}
@@ -128,6 +144,9 @@ def register(body: RegisterBody) -> dict:
 
 @router.post("/logout")
 def logout(response: Response) -> dict:
+    from app.core.security import current_user
+    if current_user.get():
+        audit.record("auth", "logout")
     response.delete_cookie(
         key=settings.session_cookie_name,
         path="/",
@@ -161,6 +180,7 @@ def change_password(body: ChangePasswordBody, _user: str = Depends(require_admin
     from app.core import hub_settings as _hs
     _hs.save({"password_hash": new_hash})
     settings.admin_password_hash = new_hash
+    audit.record("auth", "change_password")
     return {"ok": True}
 
 
@@ -176,6 +196,14 @@ def admin_list_users(_user: str = Depends(require_admin)) -> List[dict]:
     return users_service.list_users()
 
 
+def _target_account(uid: int) -> dict:
+    # Resolve server-side before modification, including before deleting the user.
+    row = users_service.get_by_id(uid)
+    if not row:
+        raise HTTPException(404, "用户不存在")
+    return {"account": row["email"]}
+
+
 class StatusBody(BaseModel):
     status: str
 
@@ -183,7 +211,9 @@ class StatusBody(BaseModel):
 @router.post("/admin/users/{uid}/status")
 def admin_set_status(uid: int, body: StatusBody, _user: str = Depends(require_admin)) -> dict:
     try:
+        target = _target_account(uid)
         users_service.set_status(uid, body.status)
+        audit.record("users", "status_" + body.status, target=str(uid), detail=target)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return {"ok": True}
@@ -196,7 +226,9 @@ class ResetPwBody(BaseModel):
 @router.post("/admin/users/{uid}/reset-password")
 def admin_reset_password(uid: int, body: ResetPwBody, _user: str = Depends(require_admin)) -> dict:
     try:
+        target = _target_account(uid)
         users_service.reset_password(uid, body.new_password)
+        audit.record("users", "reset_password", target=str(uid), detail=target)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return {"ok": True}
@@ -204,7 +236,9 @@ def admin_reset_password(uid: int, body: ResetPwBody, _user: str = Depends(requi
 
 @router.delete("/admin/users/{uid}")
 def admin_delete_user(uid: int, _user: str = Depends(require_admin)) -> dict:
+    target = _target_account(uid)
     users_service.delete_user(uid)
+    audit.record("users", "delete", target=str(uid), detail=target)
     return {"ok": True}
 
 
@@ -226,8 +260,12 @@ class PermissionsBody(BaseModel):
 def admin_set_permissions(uid: int, body: PermissionsBody, _user: str = Depends(require_admin)) -> dict:
     from app.core import permissions as perm
     clean = perm.sanitize_permissions(body.permissions)
+    before = set((users_service.get_by_id(uid) or {}).get("permissions") or [])
     try:
         u = users_service.set_permissions(uid, body.position, clean)
+        audit.record("users", "permissions", target=str(uid),
+                     detail={"account": u["email"], "added": sorted(set(clean) - before),
+                             "removed": sorted(before - set(clean))})
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e))
     return {"ok": True, "position": u.get("position", ""), "permissions": u.get("permissions", [])}

@@ -4,6 +4,11 @@ import {
   fetchKeywordExtendsCached, pulseKeywordExtends, deepKeywordExtendSales,
   type KeywordItem, type KeywordData, type KeywordExtendItem,
 } from "../../../api/home";
+import { dataSourceMeta, type DataSourceId } from "../../../lib/dataSource";
+import { runPool } from "../../../lib/pool";
+import { useToast } from "../../../components/toast";
+import Icon from "../../../components/Icon";
+import { Button, Card, EmptyState, InfoTip, Meter, Pill, Skeleton, StatGroup } from "../../../components/ds";
 
 const STORAGE_KEY = "ivyea-ops-pulse-keywords-v1";
 
@@ -30,25 +35,48 @@ function fmtVol(v: number | null): string {
   return String(v);
 }
 
+// Same provider-neutral 0–100 pressure formula the server derives for
+// SellerSprite (sellersprite_service._competition_index): bounded share of
+// competing products vs (products + searches).
+function deriveCompetition(products: number | null, searches: number | null): number | null {
+  if (products == null || searches == null) return null;
+  return Math.max(0, Math.min(100, (100 * products) / Math.max(products + searches, 1)));
+}
+
 function parseDetail(d: Record<string, any> | null) {
   if (!d) return null;
+  // Live Sorftime wraps answers as { doc: {…field docs}, data: {…} }; keys are
+  // English snake_case (monthly_search_volume …). Older Chinese keys kept as
+  // fallbacks so a cached/legacy payload still renders.
   const root = d.data ?? d;
+  const searchVolume = num(
+    root.monthly_search_volume ?? root["月搜索量"] ?? root.searchVolume
+    ?? root.search_volume ?? root.searches ?? null,
+  );
+  // SellerSprite ships a derived competitionIndex; Sorftime has no such field,
+  // but exposes the competing-product count — derive the same index client-side
+  // so the opportunity matrix / insight panels work on both providers.
+  const competition = num(root.competitionIndex ?? root.competition_index ?? root.competition ?? null)
+    ?? deriveCompetition(
+      num(root.search_result_competitor_count ?? root["搜索结果竞品数量"] ?? root.products ?? null),
+      searchVolume,
+    );
   return {
-    // Live Sorftime keyword_detail uses Chinese keys (月搜索量 / 推荐cpc竞价 …);
-    // English fallbacks kept for safety. Note: Sorftime's keyword API does not
-    // expose a 0–100 competition index, so 'competition' stays null (the scatter
-    // / 机会象限 / 竞争预警 features depend on it and will be empty).
-    searchVolume: num(root["月搜索量"] ?? root.searchVolume ?? root.search_volume ?? root.searches ?? null),
-    competition:  num(root.competitionIndex ?? root.competition_index ?? root.competition ?? null),
-    cpc:          num(root["推荐cpc竞价"] ?? root.averageCpc ?? root.average_cpc ?? root.cpc ?? null),
+    searchVolume,
+    competition,
+    cpc:          num(root.recommended_cpc_bid ?? root["推荐cpc竞价"] ?? root.averageCpc
+                      ?? root.average_cpc ?? root.cpc ?? null),
     purchaseRate: num(root.purchaseRate ?? root.purchase_rate ?? root.buyRate ?? null),
   };
 }
 
 function parseTrend(t: Record<string, any> | null): number[] {
   if (!t) return [];
-  // Live keyword_trend → { 搜索量趋势: ["2024年05月搜索量144680", ...] }.
-  const arr: any[] = t["搜索量趋势"] ?? t.data ?? t.trend ?? t.results ?? t.items ?? (Array.isArray(t) ? t : []);
+  // Live keyword_trend → { data: { search_volume_trend: ["2024-05 search volume 144680", …] } }
+  // (older shape: { 搜索量趋势: ["2024年05月搜索量144680", …] }).
+  const root = t.data ?? t;
+  const arr: any[] = root.search_volume_trend ?? root["搜索量趋势"] ?? root.trend
+    ?? root.results ?? root.items ?? (Array.isArray(root) ? root : []);
   return arr
     .map((item: any) => {
       if (typeof item === "string") {
@@ -78,21 +106,22 @@ function compLevel(v: number | null) {
 
 function Sparkline({ values }: { values: number[] }) {
   if (values.length < 2) return null;
-  const w = 110, h = 28;
+  const w = 96, h = 26;
   const min = Math.min(...values), max = Math.max(...values);
   const range = max - min || 1;
   const pts = values.map((v, i) => ({
     x: +((i / (values.length - 1)) * w).toFixed(1),
     y: +(h - ((v - min) / range) * (h - 6) - 3).toFixed(1),
   }));
-  const rising = values[values.length - 1] >= values[values.length - 2];
   const linePts = pts.map(p => `${p.x},${p.y}`).join(" ");
   const fillPts = `0,${h} ${linePts} ${pts[pts.length - 1].x},${h}`;
+  const last = pts[pts.length - 1];
+  // 走势线一律品牌色：涨跌由旁边的箭头说，颜色不再兼职表达好坏（搜索量涨不一定是好事）
   return (
-    <svg width={w} height={h} style={{ display: "block", overflow: "visible" }}>
-      <polygon points={fillPts} fill={rising ? "rgba(74,222,128,.1)" : "rgba(248,113,113,.1)"} />
-      <polyline points={linePts} fill="none" stroke={rising ? "var(--acc)" : "var(--red)"}
-        strokeWidth="1.5" strokeLinejoin="round" strokeLinecap="round" />
+    <svg width={w} height={h} className="kw-spark" aria-hidden>
+      <polygon points={fillPts} fill="var(--ds-series-1)" fillOpacity="0.1" />
+      <polyline points={linePts} fill="none" stroke="var(--ds-series-1)" strokeWidth="1.6" strokeLinejoin="round" strokeLinecap="round" />
+      <circle cx={last.x} cy={last.y} r="2.4" fill="var(--ds-series-1)" />
     </svg>
   );
 }
@@ -103,41 +132,28 @@ function SummaryBar({ keywords, states }: { keywords: string[]; states: Record<s
   const loaded = keywords.filter(k => states[k]?.kind === "ok");
   const loading = keywords.filter(k => states[k]?.kind === "loading").length;
 
-  let totVol = 0, compSum = 0, cpcSum = 0, cpcN = 0, highComp = 0, opps = 0;
+  let totVol = 0, compSum = 0, compN = 0, cpcSum = 0, cpcN = 0, highComp = 0, opps = 0;
   for (const k of loaded) {
     const d = parseDetail((states[k] as any).data.detail);
     totVol  += d?.searchVolume  ?? 0;
-    compSum += d?.competition   ?? 0;
+    if (d?.competition != null) { compSum += d.competition; compN++; }
     if (d?.cpc != null) { cpcSum += d.cpc; cpcN++; }
     if ((d?.competition ?? 0) > 70) highComp++;
     if ((d?.competition ?? 101) < 40 && (d?.searchVolume ?? 0) > 2000) opps++;
   }
-  const avgComp = loaded.length ? Math.round(compSum / loaded.length) : null;
+  const avgComp = compN ? Math.round(compSum / compN) : null;
   const avgCpc  = cpcN ? (cpcSum / cpcN) : null;
 
-  const items = [
-    { val: keywords.length, label: "监控词", color: undefined },
-    { val: loaded.length ? fmtVol(totVol || null) : "—", label: "合计月搜索", color: loaded.length ? "var(--acc)" : undefined },
-    { val: avgComp ?? "—", label: "均竞争指数", color: avgComp == null ? undefined : avgComp > 70 ? "var(--red)" : avgComp > 40 ? "var(--amber)" : "var(--acc)" },
-    { val: avgCpc != null ? `$${avgCpc.toFixed(2)}` : "—", label: "均CPC", color: undefined },
-    { val: loaded.length ? opps : "—", label: "机会词", color: opps > 0 ? "var(--acc)" : "var(--t3)" },
-    { val: loading > 0 ? loading : `${loaded.length}/${keywords.length}`, label: loading > 0 ? "查询中" : "已加载", color: loading > 0 ? "var(--acc)" : loaded.length === keywords.length ? "var(--acc)" : "var(--t3)" },
-  ];
-
   return (
-    <div className="pulse-summary">
-      {items.map((it, i) => (
-        <>
-          {i > 0 && <div key={`sep-${i}`} className="pulse-summary-sep" />}
-          <div key={it.label} className="pulse-summary-item">
-            <div className="pulse-summary-val" style={{ color: it.color as any }}>
-              {loading > 0 && it.label === "查询中" ? <><span className="pulse-spin" style={{ fontSize: 11 }}>◌</span> {it.val}</> : it.val}
-            </div>
-            <div className="pulse-summary-label">{it.label}</div>
-          </div>
-        </>
-      ))}
-    </div>
+    <StatGroup cols={6} items={[
+      { key: "n", label: "监控词", value: String(keywords.length) },
+      { key: "vol", label: "合计月搜索", value: loaded.length ? fmtVol(totVol || null) : "—" },
+      { key: "comp", label: "平均竞争指数", value: avgComp != null ? String(avgComp) : "—", hint: "0–100，越高越难做",
+        tone: avgComp == null ? undefined : avgComp > 70 ? "bad" : avgComp >= 40 ? "warn" : "good" },
+      { key: "cpc", label: "平均 CPC", value: avgCpc != null ? `$${avgCpc.toFixed(2)}` : "—" },
+      { key: "opp", label: "机会词", value: loaded.length ? String(opps) : "—", hint: "竞争指数 < 40 且月搜索 > 2,000", tone: opps ? "good" : undefined },
+      { key: "loaded", label: loading > 0 ? "查询中" : "已加载", value: loading > 0 ? String(loading) : `${loaded.length}/${keywords.length}` },
+    ]} />
   );
 }
 
@@ -145,28 +161,25 @@ function SummaryBar({ keywords, states }: { keywords: string[]; states: Record<s
 
 type InsightItem = { keyword: string; val: string };
 
-function InsightPanel({ icon, title, accent, items, emptyText }: {
-  icon: string; title: string; accent: string; items: InsightItem[]; emptyText: string;
+function InsightPanel({ title, tone, items, emptyText, hint }: {
+  title: string; tone: "good" | "info" | "bad"; items: InsightItem[]; emptyText: string; hint: string;
 }) {
   return (
-    <div className="pulse-insight">
-      <div className="pulse-insight-hd">
-        <span className="pulse-insight-icon" style={{ color: `var(--${accent})` }}>{icon}</span>
-        <span className="pulse-insight-title">{title}</span>
-        <span className="pulse-insight-badge" style={{ color: items.length ? `var(--${accent})` : undefined }}>{items.length}</span>
+    <section className="dsx-card kw-ins">
+      <div className="kw-ins-hd">
+        <i className={"dsx-dot " + tone} />
+        <span className="kw-ins-title">{title}</span>
+        <span className="kw-ins-n dsx-num">{items.length}</span>
       </div>
+      <div className="kw-ins-hint">{hint}</div>
       {items.length === 0
-        ? <div className="pulse-insight-empty">{emptyText}</div>
-        : <ul className="pulse-insight-list">
+        ? <div className="kw-ins-empty">{emptyText}</div>
+        : <ul className="kw-ins-list">
             {items.slice(0, 5).map(it => (
-              <li key={it.keyword} className="pulse-insight-row">
-                <span className="pulse-insight-kw">{it.keyword}</span>
-                <span className="pulse-insight-val" style={{ color: `var(--${accent})` }}>{it.val}</span>
-              </li>
+              <li key={it.keyword}><span className="kw-ins-kw">{it.keyword}</span><span className="kw-ins-v dsx-num">{it.val}</span></li>
             ))}
-          </ul>
-      }
-    </div>
+          </ul>}
+    </section>
   );
 }
 
@@ -197,10 +210,10 @@ function InsightPanels({ keywords, states }: { keywords: string[]; states: Recor
     .map(p => ({ keyword: p.keyword, val: `竞争 ${Math.round(p.detail?.competition ?? 0)}` }));
 
   return (
-    <div className="pulse-insights">
-      <InsightPanel icon="◎" title="低竞机会词" accent="acc"   items={opportunities} emptyText="暂无低竞争高搜索量词" />
-      <InsightPanel icon="↑" title="趋势上升"   accent="acc"   items={rising}        emptyText="暂无上升趋势词" />
-      <InsightPanel icon="⚠" title="竞争预警"   accent="red"   items={alerts}        emptyText="当前无高竞争词" />
+    <div className="dsx-grid c3">
+      <InsightPanel title="低竞争机会词" tone="good" items={opportunities} emptyText="暂时没有低竞争、高搜索量的词" hint="竞争 < 40 且月搜索 > 2,000" />
+      <InsightPanel title="趋势上升" tone="info" items={rising} emptyText="暂时没有趋势上升的词" hint="近几个月搜索量在涨" />
+      <InsightPanel title="竞争预警" tone="bad" items={alerts} emptyText="当前没有高竞争词" hint="竞争指数 > 70" />
     </div>
   );
 }
@@ -209,11 +222,30 @@ function InsightPanels({ keywords, states }: { keywords: string[]; states: Recor
 
 type PlotPoint = { keyword: string; competition: number; searchVolume: number };
 
+const QUAD = [
+  { key: "opp", label: "低竞高量 · 机会", color: "var(--x-good)" },
+  { key: "war", label: "高量高竞 · 激战", color: "var(--x-warn)" },
+  { key: "niche", label: "低竞低量 · 细分", color: "var(--x-info)" },
+  { key: "avoid", label: "高竞低量 · 避开", color: "var(--x-bad)" },
+];
+
 function ScatterPlot({ points }: { points: PlotPoint[] }) {
+  // 按实际宽度画（不靠 viewBox 等比缩放）：缩放会把 11px 的字放大成 18px
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const [cw, setCw] = useState(640);
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver((es) => { const w = es[0]?.contentRect.width; if (w && w > 0) setCw(Math.round(w)); });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [points.length >= 2]);
   if (points.length < 2) return null;
 
-  const VW = 580, VH = 190;
-  const L = 12, R = 12, T = 18, B = 24;
+  const VW = cw, VH = 260;
+  const L = 16, R = 16, T = 22, B = 26;
+  // 点位离象限边缘留出余量：极值点原来正好落在边框上，和角上的轴说明叠在一起。
+  const INSET = 16;
   const PW = VW - L - R, PH = VH - T - B;
   const midX = L + PW / 2, midY = T + PH / 2;
 
@@ -222,68 +254,45 @@ function ScatterPlot({ points }: { points: PlotPoint[] }) {
   const logMax = Math.log10(Math.max(...vols));
   const logRange = logMax - logMin || 1;
 
-  const toX = (c: number) => L + (Math.min(Math.max(c, 0), 100) / 100) * PW;
-  const toY = (v: number) => T + PH - ((Math.log10(Math.max(v, 200)) - logMin) / logRange) * PH;
-
-  function dotColor(cx: number, cy: number) {
-    const lowC = cx < midX, hiV = cy < midY;
-    if (lowC && hiV)  return "#4ade80";
-    if (!lowC && hiV) return "#fbbf24";
-    if (lowC && !hiV) return "#60a5fa";
-    return "#f87171";
-  }
+  const toX = (c: number) => L + INSET + (Math.min(Math.max(c, 0), 100) / 100) * (PW - INSET * 2);
+  const toY = (v: number) => T + PH - INSET - ((Math.log10(Math.max(v, 200)) - logMin) / logRange) * (PH - INSET * 2);
+  const quad = (cx: number, cy: number) => (cx < midX ? (cy < midY ? 0 : 2) : (cy < midY ? 1 : 3));
 
   return (
-    <div className="pulse-matrix">
-      <div className="pulse-matrix-hd">
-        <span className="pulse-matrix-title">◉ 机会象限</span>
-        <div className="pulse-matrix-legend">
-          <span><i className="pml pml-g" />低竞高量·机会</span>
-          <span><i className="pml pml-a" />高量高竞·激战</span>
-          <span><i className="pml pml-b" />低竞低量·细分</span>
-          <span><i className="pml pml-r" />高竞低量·避开</span>
-        </div>
+    <Card title="机会象限" desc="横轴竞争指数，纵轴月搜索量（对数）；左上角是值得做的词"
+          actions={<div className="dsx-legend">{QUAD.map(q => <span key={q.key} className="dsx-legend-item"><i className="kw-q-dot" style={{ background: q.color }} />{q.label}</span>)}</div>}>
+      <div ref={wrapRef} className="kw-scatter-wrap">
+      <svg width={VW} height={VH} viewBox={`0 0 ${VW} ${VH}`} className="kw-scatter" role="img" aria-label="关键词机会象限">
+        <rect x={L} y={T} width={PW} height={PH} rx="8" fill="none" stroke="var(--x-line)" />
+        <line x1={midX} y1={T} x2={midX} y2={T + PH} stroke="var(--x-line-2)" strokeDasharray="4 4" />
+        <line x1={L} y1={midY} x2={L + PW} y2={midY} stroke="var(--x-line-2)" strokeDasharray="4 4" />
+        <text x={L} y={T - 8} className="kw-axis">搜索量 ↑</text>
+        <text x={L} y={T + PH + 17} className="kw-axis">低竞争</text>
+        <text x={L + PW} y={T + PH + 17} className="kw-axis" textAnchor="end">高竞争 →</text>
+        {points.map(p => {
+          const cx = toX(p.competition), cy = toY(p.searchVolume);
+          const color = QUAD[quad(cx, cy)].color;
+          const label = p.keyword.length > 18 ? p.keyword.slice(0, 17) + "…" : p.keyword;
+          const right = cx > L + PW * 0.78;
+          return (
+            <g key={p.keyword}>
+              <title>{`${p.keyword} · 竞争 ${Math.round(p.competition)} · 月搜 ${fmtVol(p.searchVolume)}`}</title>
+              <circle cx={cx} cy={cy} r={6.5} fill={color} stroke="var(--x-card)" strokeWidth="2" />
+              <text x={right ? cx - 10 : cx + 10} y={cy + 4} className="kw-label" textAnchor={right ? "end" : "start"}>{label}</text>
+            </g>
+          );
+        })}
+      </svg>
       </div>
-      <div className="pulse-matrix-body">
-        <svg viewBox={`0 0 ${VW} ${VH}`} className="pulse-matrix-svg" preserveAspectRatio="xMidYMid meet">
-          {/* Quadrant fills */}
-          <rect x={L}    y={T}    width={PW/2} height={PH/2} fill="rgba(74,222,128,.05)" />
-          <rect x={midX} y={T}    width={PW/2} height={PH/2} fill="rgba(251,191,36,.04)" />
-          <rect x={L}    y={midY} width={PW/2} height={PH/2} fill="rgba(96,165,250,.04)" />
-          <rect x={midX} y={midY} width={PW/2} height={PH/2} fill="rgba(248,113,113,.04)" />
-          {/* Dividers */}
-          <line x1={midX} y1={T}   x2={midX} y2={T+PH} stroke="rgba(255,255,255,.08)" strokeWidth="0.8" />
-          <line x1={L}    y1={midY} x2={L+PW} y2={midY} stroke="rgba(255,255,255,.08)" strokeWidth="0.8" />
-          {/* Axis labels */}
-          <text x={L+3}    y={T+PH+18} fill="rgba(200,200,200,.3)" fontSize="9" fontFamily="sans-serif">低竞争</text>
-          <text x={L+PW-30} y={T+PH+18} fill="rgba(200,200,200,.3)" fontSize="9" fontFamily="sans-serif">高竞争</text>
-          <text x={L+3}    y={T+13}    fill="rgba(200,200,200,.3)" fontSize="9" fontFamily="sans-serif">↑ 高搜索量</text>
-          <text x={L+3}    y={T+PH-3}  fill="rgba(200,200,200,.3)" fontSize="9" fontFamily="sans-serif">↓ 低搜索量</text>
-          {/* Points */}
-          {points.map(p => {
-            const cx = toX(p.competition), cy = toY(p.searchVolume);
-            const color = dotColor(cx, cy);
-            const label = p.keyword.length > 16 ? p.keyword.slice(0, 15) + "…" : p.keyword;
-            const lx = cx > L + PW * 0.78 ? cx - 8 : cx + 8;
-            const anchor = cx > L + PW * 0.78 ? "end" : "start";
-            return (
-              <g key={p.keyword}>
-                <circle cx={cx} cy={cy} r={6} fill={color} fillOpacity="0.8" />
-                <circle cx={cx} cy={cy} r={9} fill={color} fillOpacity="0.15" />
-                <text x={lx} y={cy + 4} fill="rgba(220,220,220,.7)" fontSize="9" fontFamily="sans-serif" textAnchor={anchor}>{label}</text>
-              </g>
-            );
-          })}
-        </svg>
-      </div>
-    </div>
+    </Card>
   );
 }
 
 // ── Keyword card ──────────────────────────────────────────────────────────────
 
-function KeywordCard({ keyword, state, marketplace, onRemove, onRefresh, onAdd, isMonitored }: {
+function KeywordRow({ keyword, state, marketplace, dataSource, onRemove, onRefresh, onAdd, isMonitored }: {
   keyword: string; state: CardState; marketplace: string;
+  dataSource: DataSourceId;
   onRemove: () => void; onRefresh?: () => void;
   onAdd?: (kw: string) => void; isMonitored?: (kw: string) => boolean;
 }) {
@@ -291,8 +300,8 @@ function KeywordCard({ keyword, state, marketplace, onRemove, onRefresh, onAdd, 
   const trend  = state.kind === "ok" ? parseTrend(state.data.trend)   : [];
   const comp   = compLevel(detail?.competition ?? null);
   const dir    = trendDir(trend);
-  const accent = comp === "high" ? "var(--red)" : comp === "mid" ? "var(--amber)" : comp === "low" ? "var(--acc)" : "var(--b)";
   const busy   = state.kind === "loading";
+  const sourceName = dataSourceMeta(dataSource).name;
 
   const [open, setOpen] = useState(false);
   const [ext, setExt] = useState<KeywordExtendItem[] | null>(null);
@@ -303,122 +312,115 @@ function KeywordCard({ keyword, state, marketplace, onRemove, onRefresh, onAdd, 
     const next = !open;
     setOpen(next);
     if (next && ext === null) {
-      try { const c = await fetchKeywordExtendsCached(keyword, marketplace); setExt(c.items); }
+      try { const c = await fetchKeywordExtendsCached(keyword, marketplace, dataSource); setExt(c.items ?? []); }
       catch { setExt([]); }
     }
   };
   const pullExt = async () => {
     setExtBusy(true);
-    try { const r = await pulseKeywordExtends(keyword, marketplace); setExt(r.items); }
+    try { const r = await pulseKeywordExtends(keyword, marketplace, dataSource); setExt(r.items ?? []); }
     catch { /* ignore */ } finally { setExtBusy(false); }
   };
   const deepExt = async () => {
     setDeepBusy(true);
-    try { const r = await deepKeywordExtendSales(keyword, marketplace); setExt(r.items); }
+    try { const r = await deepKeywordExtendSales(keyword, marketplace, dataSource); setExt(r.items ?? []); }
     catch { /* ignore */ } finally { setDeepBusy(false); }
   };
 
+  const ok = state.kind === "ok";
   return (
-    <div className="pulse-card" style={state.kind === "ok" ? { borderLeftColor: accent } : undefined}>
-      <div className="pulse-card-hd">
-        <span className="pulse-kw">{keyword}</span>
-        {dir && <span className={`pulse-dir pulse-dir-${dir}`}>{dir === "up" ? "↑" : dir === "down" ? "↓" : "→"}</span>}
-        <div className="asin-card-actions" style={{ marginLeft: "auto" }}>
-          <button className={"asin-icon-btn" + (open ? " active" : "")} onClick={toggleExt} title="拓展词">⊕</button>
-          {onRefresh && (
-            <button className="asin-icon-btn" onClick={onRefresh} disabled={busy} title="实时刷新（消耗 1 次 Sorftime）">
-              {busy ? <span className="spin" /> : "↻"}
+    <>
+      <tr className={open ? "kw-open" : undefined}>
+        <td>
+          <div className="kw-name">
+            <button className={"ads-toggle" + (open ? " open" : "")} onClick={toggleExt} aria-expanded={open} title="拓展词">
+              <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="M3.5 2l3 3-3 3" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+            </button>
+            <span className="kw-text">{keyword}</span>
+            {dir && dir !== "flat" && <span className={"kw-dir " + dir} title={dir === "up" ? "近几个月在涨" : "近几个月在跌"}>{dir === "up" ? "↑" : "↓"}</span>}
+          </div>
+        </td>
+        {state.kind === "idle" ? (
+          <td colSpan={5} className="kw-idle">
+            <span>还没拉过数据</span>
+            <Button size="sm" icon="regenerate" onClick={onRefresh}>拉取（1 次调用）</Button>
+          </td>
+        ) : state.kind === "loading" ? (
+          <td colSpan={5}><div className="kw-loading"><i /><i /><i /></div></td>
+        ) : state.kind === "err" ? (
+          <td colSpan={5} className="kw-err">{state.msg}</td>
+        ) : (
+          <>
+            <td className="num"><b>{fmtVol(detail?.searchVolume ?? null)}</b></td>
+            <td className="kw-comp">
+              {detail?.competition != null
+                ? <Meter value={detail.competition / 100} tone={comp === "high" ? "bad" : comp === "mid" ? "warn" : "good"} label={String(Math.round(detail.competition))} />
+                : <span className="muted">—</span>}
+            </td>
+            <td className="num">{detail?.cpc != null ? `$${detail.cpc.toFixed(2)}` : "—"}</td>
+            <td className="num">{detail?.purchaseRate != null ? `${(detail.purchaseRate * 100).toFixed(1)}%` : "—"}</td>
+            <td>{trend.length >= 2 ? <span className="kw-trend"><Sparkline values={trend} /><small>{trend.length} 个月</small></span> : <span className="muted">—</span>}</td>
+          </>
+        )}
+        <td className="kw-when">{ok ? <>{state.cached ? "缓存 · " : ""}{new Date(state.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</> : ""}</td>
+        <td className="kw-act">
+          {onRefresh && state.kind !== "idle" && (
+            <button className="ac-icon" onClick={onRefresh} disabled={busy} title={`实时刷新（消耗 1 次 ${sourceName} 调用）`} aria-label="刷新">
+              <Icon name="regenerate" size={15} className={busy ? "ac-spin" : undefined} />
             </button>
           )}
-          <button className="asin-icon-btn" onClick={onRemove} title="移除">✕</button>
-        </div>
-      </div>
-      {state.kind === "idle"    && <button className="asin-fetch-hint" onClick={onRefresh}>点击拉取数据 ↻</button>}
-      {state.kind === "loading" && (
-        <div aria-busy="true" aria-live="polite" style={{ display: "grid", gap: 8, paddingTop: 4 }}>
-          <div className="skeleton" style={{ height: 90, borderRadius: 6 }} />
-          <div className="skeleton line lg" />
-          <div className="skeleton line md" />
-        </div>
-      )}
-      {state.kind === "err"     && <div className="pulse-err">⚠ {state.msg}</div>}
-      {state.kind === "ok" && (
-        <>
-          <div className="pulse-metrics">
-            <div className="pulse-metric">
-              <div className="pulse-metric-val pulse-vol">{fmtVol(detail?.searchVolume ?? null)}</div>
-              <div className="pulse-metric-label">月搜索量</div>
-            </div>
-            <div className="pulse-metric">
-              <div className={`pulse-metric-val pulse-comp-${comp}`}>
-                {detail?.competition != null ? Math.round(detail.competition) : "—"}
-              </div>
-              <div className="pulse-metric-label">竞争指数</div>
-            </div>
-            <div className="pulse-metric">
-              <div className="pulse-metric-val">{detail?.cpc != null ? `$${detail.cpc.toFixed(2)}` : "—"}</div>
-              <div className="pulse-metric-label">CPC</div>
-            </div>
-            <div className="pulse-metric">
-              <div className="pulse-metric-val">{detail?.purchaseRate != null ? `${(detail.purchaseRate * 100).toFixed(1)}%` : "—"}</div>
-              <div className="pulse-metric-label">购买率</div>
-            </div>
-          </div>
-          {trend.length >= 2 && (
-            <div className="pulse-trend">
-              <Sparkline values={trend} />
-              <span className="pulse-trend-label">近{trend.length}月</span>
-            </div>
-          )}
-          <div className="pulse-ts">{state.cached ? "缓存 · " : ""}{new Date(state.ts).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}</div>
-        </>
-      )}
+          <button className="ac-icon" onClick={onRemove} title="移除" aria-label="移除"><Icon name="close" size={15} /></button>
+        </td>
+      </tr>
 
       {open && (
-        <div className="kx-panel">
-          <div className="kx-actions">
-            <button className="tbtn" onClick={pullExt} disabled={extBusy}>
-              {extBusy ? <><span className="spin" style={{ marginRight: 5 }} />拉取中…</> : (ext && ext.length ? "↻ 刷新拓展词" : "拉取拓展词")}
-            </button>
-            <button className="tbtn" onClick={deepExt} disabled={deepBusy || !ext || !ext.length}
-              title="对前若干拓展词查 TOP 产品月销量作为出单佐证（每词消耗 1 次 Sorftime）">
-              {deepBusy ? <><span className="spin" style={{ marginRight: 5 }} />评估中…</> : "深度出单佐证"}
-            </button>
-          </div>
-          {ext === null ? (
-            <div className="kx-hint">加载中…</div>
-          ) : ext.length === 0 ? (
-            <div className="kx-hint">暂无拓展词 · 点「拉取拓展词」（消耗 1 次 Sorftime）</div>
-          ) : (
-            <div className="kx-list">
-              <div className="kx-row kx-head">
-                <span className="kx-kw">关键词</span><span>月搜</span><span>CPC</span><span>机会分</span><span>出单佐证</span><span></span>
+        <tr className="kw-ext-row">
+          <td colSpan={8}>
+            <div className="kw-ext">
+              <div className="kw-ext-hd">
+                <span className="kw-ext-title">「{keyword}」的拓展词</span>
+                <span className="kw-ext-actions">
+                  <Button size="sm" onClick={pullExt} disabled={extBusy}>{extBusy ? "拉取中…" : (ext && ext.length ? "刷新拓展词" : "拉取拓展词")}</Button>
+                  <Button size="sm" kind="ghost" onClick={deepExt} disabled={deepBusy || !ext || !ext.length}
+                    title={dataSource === "sellersprite" ? "用卖家精灵月购买量补充出单佐证" : "对前若干拓展词查 TOP 产品月销量作为出单佐证（每词消耗 1 次 Sorftime）"}>
+                    {deepBusy ? "评估中…" : "深度出单佐证"}
+                  </Button>
+                </span>
               </div>
-              {ext.map(it => {
-                const monitored = isMonitored?.(it.keyword) ?? false;
-                return (
-                  <div key={it.keyword} className="kx-row">
-                    <span className="kx-kw" title={it.keyword}>
-                      {it.related && <i className="kx-rel" title="高相关">●</i>}{it.keyword}
-                    </span>
-                    <span>{it.monthly_search != null ? fmtVol(it.monthly_search) : "—"}</span>
-                    <span>{it.cpc != null ? `$${it.cpc.toFixed(2)}` : "—"}</span>
-                    <span><i className="kx-score" style={{ ["--s" as any]: it.score }}>{it.score}</i></span>
-                    <span>{it.evidence_sales != null ? fmtVol(it.evidence_sales) : "·"}</span>
-                    <span>
-                      {onAdd && (monitored
-                        ? <span className="kx-added">已监控</span>
-                        : <button className="kx-add" onClick={() => onAdd(it.keyword)} title="加入监控">+ 监控</button>)}
-                    </span>
-                  </div>
-                );
-              })}
-              <div className="kx-foot">机会分 = 需求(月搜) × 商业意图(CPC) 近似；出单佐证 = 该词 TOP 产品月销量中位数（深度评估后显示）</div>
+              {ext === null ? <Skeleton rows={3} /> : ext.length === 0 ? (
+                <div className="kw-ext-none">还没有拓展词。点「拉取拓展词」，消耗 1 次 {sourceName} 调用。</div>
+              ) : (
+                <>
+                  <table className="kw-ext-tbl">
+                    <thead><tr><th>关键词</th><th className="num">月搜</th><th className="num">CPC</th><th>机会分</th><th className="num">出单佐证</th><th></th></tr></thead>
+                    <tbody>
+                      {ext.map(it => {
+                        const monitored = isMonitored?.(it.keyword) ?? false;
+                        return (
+                          <tr key={it.keyword}>
+                            <td title={it.keyword}>{it.related && <i className="kw-rel" title="高相关" />}{it.keyword}</td>
+                            <td className="num">{it.monthly_search != null ? fmtVol(it.monthly_search) : "—"}</td>
+                            <td className="num">{it.cpc != null ? `$${it.cpc.toFixed(2)}` : "—"}</td>
+                            <td><Meter value={(it.score || 0) / 100} label={String(it.score)} /></td>
+                            <td className="num">{it.evidence_sales != null ? fmtVol(it.evidence_sales) : "—"}</td>
+                            <td className="kw-ext-add">
+                              {onAdd && (monitored
+                                ? <Pill tone="good" dot>已监控</Pill>
+                                : <Button size="sm" kind="ghost" icon="plus" onClick={() => onAdd(it.keyword)}>监控</Button>)}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                  <div className="kw-ext-foot">机会分 ≈ 需求（月搜）× 商业意图（CPC）；出单佐证 = 这个词 TOP 产品月销量的中位数（深度评估后才有）</div>
+                </>
+              )}
             </div>
-          )}
-        </div>
+          </td>
+        </tr>
       )}
-    </div>
+    </>
   );
 }
 
@@ -426,31 +428,33 @@ function KeywordCard({ keyword, state, marketplace, onRemove, onRefresh, onAdd, 
 
 const SUGGESTED = ["wireless earbuds", "yoga mat", "phone stand", "led strip lights", "air fryer", "ring light"];
 
-export default function KeywordMonitor({ marketplace }: { marketplace: string }) {
+export default function KeywordMonitor({ marketplace, dataSource }: { marketplace: string; dataSource: DataSourceId }) {
   const [items, setItems] = useState<KeywordItem[]>([]);
   const [states, setStates] = useState<Record<string, CardState>>({});
   const [input, setInput] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const notify = useToast();
+  const sourceName = dataSourceMeta(dataSource).name;
 
   const keywords = items.filter(it => it.marketplace === marketplace).map(it => it.keyword);
   const idByKw = (kw: string) => items.find(it => it.keyword === kw && it.marketplace === marketplace)?.id;
 
   // Cache-first load (+ one-time migration of legacy localStorage list). No
-  // Sorftime call on open — cards render from server-cached data.
+  // Provider call on open — cards render from source-isolated server cache.
   const loadCache = async () => {
     try {
       // Migrate any legacy localStorage keywords to the server (list only).
       const legacy = loadLegacyKeywords();
       if (legacy.length > 0) {
-        const existing = await listKeywords();
+        const existing = await listKeywords(dataSource);
         const have = new Set(existing.filter(e => e.marketplace === marketplace).map(e => e.keyword));
         for (const kw of legacy) {
-          if (!have.has(kw)) await apiAddKeyword(kw, marketplace).catch(() => {});
+          if (!have.has(kw)) await apiAddKeyword(kw, marketplace, dataSource).catch(() => {});
         }
         try { localStorage.removeItem(STORAGE_KEY); } catch {}
       }
-      const list = await listKeywords();
+      const list = await listKeywords(dataSource);
       setItems(list);
       const next: Record<string, CardState> = {};
       for (const it of list.filter(e => e.marketplace === marketplace)) {
@@ -462,13 +466,13 @@ export default function KeywordMonitor({ marketplace }: { marketplace: string })
     } catch { /* ignore */ }
   };
 
-  useEffect(() => { loadCache(); /* eslint-disable-next-line */ }, [marketplace]);
+  useEffect(() => { loadCache(); /* eslint-disable-next-line */ }, [marketplace, dataSource]);
 
   // Live pulse one keyword (spends quota) — explicit only.
   const fetchOne = async (kw: string) => {
     setStates(p => ({ ...p, [kw]: { kind: "loading" } }));
     try {
-      const data = await pulseKeyword(kw, marketplace);
+      const data = await pulseKeyword(kw, marketplace, dataSource);
       setStates(p => ({ ...p, [kw]: { kind: "ok", data, ts: Date.now(), cached: false } }));
     } catch (e: any) {
       setStates(p => ({ ...p, [kw]: { kind: "err", msg: e?.message || "请求失败" } }));
@@ -478,7 +482,7 @@ export default function KeywordMonitor({ marketplace }: { marketplace: string })
   const refreshAll = async () => {
     if (keywords.length === 0) return;
     setRefreshing(true);
-    await Promise.all(keywords.map(kw => fetchOne(kw)));
+    await runPool(keywords, fetchOne);
     setRefreshing(false);
   };
 
@@ -486,10 +490,12 @@ export default function KeywordMonitor({ marketplace }: { marketplace: string })
     const kw = raw.trim().toLowerCase();
     if (!kw || keywords.includes(kw)) return;
     try {
-      await apiAddKeyword(kw, marketplace);
-      setItems(p => [...p, { id: `${marketplace}:${kw}`, keyword: kw, marketplace, label: "", ts: Date.now(), data: null, data_ts: null }]);
+      const created = await apiAddKeyword(kw, marketplace, dataSource);
+      setItems(p => [...p, { id: created.id, keyword: kw, marketplace, data_source: dataSource, label: "", ts: Date.now(), data: null, data_ts: null }]);
       fetchOne(kw); // one live fetch for the newly added keyword
-    } catch { /* ignore */ }
+    } catch (e: any) {
+      notify("error", `添加关键词失败：${e?.message || "请求失败"}`);
+    }
   };
 
   const addKeyword = async () => {
@@ -502,7 +508,7 @@ export default function KeywordMonitor({ marketplace }: { marketplace: string })
 
   const removeKeyword = async (kw: string) => {
     const id = idByKw(kw);
-    if (id) await deleteKeyword(id).catch(() => {});
+    if (id) await deleteKeyword(id).catch(() => notify("warn", `「${kw}」服务端删除失败，刷新后可能回来`));
     setItems(p => p.filter(it => !(it.keyword === kw && it.marketplace === marketplace)));
     setStates(p => { const n = { ...p }; delete n[kw]; return n; });
   };
@@ -532,62 +538,69 @@ export default function KeywordMonitor({ marketplace }: { marketplace: string })
     }),
   [sorted, states]);
 
-  return (
-    <div className="pulse-page">
-      {/* ── Toolbar ── */}
-      <div className="pulse-header">
-        <span className="pulse-header-title">
-          <span style={{ color: "var(--acc)" }}>◈</span> 关键词监控
-        </span>
-        <div className="pulse-input-wrap">
-          <input ref={inputRef} className="pulse-input" value={input}
-            onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && addKeyword()}
-            placeholder="输入关键词 + Enter" />
-          <button className="tbtn" onClick={addKeyword} disabled={!input.trim()}>+ 添加</button>
-        </div>
-        <button className="tbtn tbtn-acc"
-          onClick={refreshAll}
-          disabled={refreshing || keywords.length === 0}
-          title="实时刷新全部（每个词消耗 Sorftime 调用）">
-          {refreshing ? <><span className="spin" style={{ marginRight: 6 }} />查询中…</> : "↻ 全部刷新"}
-        </button>
-      </div>
+  const addBox = (
+    <span className="mt-add">
+      <Icon name="plus" size={14} />
+      <input ref={inputRef} className="dsx-input" value={input}
+        onChange={e => setInput(e.target.value)} onKeyDown={e => e.key === "Enter" && addKeyword()}
+        placeholder="添加关键词，回车" aria-label="添加关键词" />
+    </span>
+  );
 
+  return (
+    <div className="dsx-stack">
       {keywords.length === 0 ? (
-        /* ── Empty / Onboarding ── */
-        <div className="pulse-onboard">
-          <div className="pulse-onboard-icon">◈</div>
-          <div className="pulse-onboard-title">关键词监控台</div>
-          <div className="pulse-onboard-sub">
-            输入你关注的亚马逊关键词，自动拉取搜索量、竞争指数、CPC、月度趋势，并生成机会象限分析
-          </div>
-          <div className="pulse-examples">
-            {SUGGESTED.map(ex => (
-              <button key={ex} className="pulse-example-btn"
-                onClick={() => { setInput(ex); inputRef.current?.focus(); }}>{ex}</button>
-            ))}
-          </div>
-        </div>
+        <Card>
+          <EmptyState icon="search" title="添加你关注的关键词"
+            desc="自动拉取搜索量、竞争指数、CPC 和月度趋势，并按机会象限归类。打开页面看的是缓存，刷新才消耗数据源调用。"
+            action={
+              <div className="kw-onboard">
+                <div className="mt-onboard-add">{addBox}<Button kind="primary" onClick={addKeyword} disabled={!input.trim()}>添加</Button></div>
+                <div className="kw-examples">
+                  <span>试试</span>
+                  {SUGGESTED.map(ex => (
+                    <button key={ex} onClick={() => { setInput(ex); inputRef.current?.focus(); }}>{ex}</button>
+                  ))}
+                </div>
+              </div>
+            } />
+        </Card>
       ) : (
         <>
-          {/* ── Summary bar ── */}
+          <div className="ads-toolbar">
+            <div className="dsx-toolbar-start">
+              {addBox}
+              <Button onClick={addKeyword} disabled={!input.trim()}>添加</Button>
+            </div>
+            <div className="dsx-toolbar-end">
+              <span className="ads-asof am-hint">打开页面看的是缓存<InfoTip>点「全部刷新」或行尾的刷新才实时拉取：每个词消耗 1 次 {sourceName} 调用。</InfoTip></span>
+              <Button icon="regenerate" onClick={refreshAll} disabled={refreshing || keywords.length === 0}>{refreshing ? "查询中…" : "全部刷新"}</Button>
+            </div>
+          </div>
+
           <SummaryBar keywords={keywords} states={states} />
-
-          {/* ── Insight panels ── */}
           <InsightPanels keywords={keywords} states={states} />
-
-          {/* ── Scatter plot ── */}
           <ScatterPlot points={scatterPoints} />
 
-          {/* ── Keyword cards ── */}
-          <div className="pulse-section-label">◈ 关键词详情</div>
-          <div className="pulse-grid">
-            {sorted.map(kw => (
-              <KeywordCard key={kw} keyword={kw} state={states[kw] ?? { kind: "idle" }} marketplace={marketplace}
-                onRemove={() => removeKeyword(kw)} onRefresh={() => fetchOne(kw)}
-                onAdd={addOne} isMonitored={(w) => keywords.includes(w.toLowerCase())} />
-            ))}
-          </div>
+          <Card flush title="关键词" desc="按月搜索量从高到低；点行首的箭头看拓展词">
+            <div className="dsx-table-wrap">
+              <table className="dsx-table kw-tbl">
+                <thead>
+                  <tr>
+                    <th>关键词</th><th className="num">月搜索量</th><th>竞争指数</th><th className="num">CPC</th>
+                    <th className="num">购买率</th><th>走势</th><th>更新</th><th></th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sorted.map(kw => (
+                    <KeywordRow key={kw} keyword={kw} state={states[kw] ?? { kind: "idle" }} marketplace={marketplace} dataSource={dataSource}
+                      onRemove={() => removeKeyword(kw)} onRefresh={() => fetchOne(kw)}
+                      onAdd={addOne} isMonitored={(w) => keywords.includes(w.toLowerCase())} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
         </>
       )}
     </div>

@@ -39,6 +39,7 @@ interface ChatMessagesPaneProps {
   setHermesModel: (model: string) => void;
   agyModel: string;
   setAgyModel: (model: string) => void;
+  ivyeaModel: string;
   providerModelCatalog: Partial<Record<LLMProvider, ProviderModelsDefinition>>;
   providerModelsLoading: boolean;
   tasksEnabled: boolean;
@@ -92,6 +93,7 @@ export default function ChatMessagesPane({
   setHermesModel,
   agyModel,
   setAgyModel,
+  ivyeaModel,
   providerModelCatalog,
   providerModelsLoading,
   tasksEnabled,
@@ -183,6 +185,7 @@ export default function ChatMessagesPane({
           setHermesModel={setHermesModel}
           agyModel={agyModel}
           setAgyModel={setAgyModel}
+          ivyeaModel={ivyeaModel}
           providerModelCatalog={providerModelCatalog}
           providerModelsLoading={providerModelsLoading}
           tasksEnabled={tasksEnabled}
@@ -226,7 +229,7 @@ export default function ChatMessagesPane({
                 </div>
               ) : (
                 <button
-                  className="pointer-events-auto flex items-center space-x-2 rounded-full bg-blue-600 px-4 py-1.5 text-xs font-medium text-white shadow-lg transition-all duration-200 hover:scale-105 hover:bg-blue-700 disabled:cursor-wait disabled:opacity-75 dark:bg-blue-500 dark:hover:bg-blue-600"
+                  className="pointer-events-auto flex items-center space-x-2 rounded-full bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground shadow-lg transition-all duration-200 hover:bg-primary/90 disabled:cursor-wait disabled:opacity-75"
                   onClick={loadAllMessages}
                   disabled={isLoadingAllMessages}
                 >

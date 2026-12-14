@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
+import { errText } from "../lib/errText";
 
 /**
  * In-app update flow with real progress, styled like the workbench:
@@ -84,11 +85,26 @@ export default function UpdateModal({
           if (p.phase === "downloaded") break;
         }
         if (stopped.current) return;
-        await api.post("/setup/update/install");
+        // 触发安装：更新器会立刻杀掉后端，很可能在 /install 的 HTTP 响应回到前端之前就断连。
+        // 所以先切到"安装中"再发请求；网络错误（后端已死、无 response）是**预期**的，不当失败，
+        // 直接进健康轮询等新版本起来。只有带 detail 的真实业务错误（如"安装包尚未下载完成"）才算失败。
         setPhase("installing");
+        try {
+          await api.post("/setup/update/install");
+        } catch (e: any) {
+          // 这里的判断是**服务端有没有明确报错** —— 有 detail 说明后端还活着
+          // 并拒绝了这次更新；没有则多半是后端被更新器杀掉了（下面继续轮询健康）。
+          // 所以存在性判断要留，只把取文案那一步换成 errText。
+          if (e?.response?.data) {
+            setError(errText(e, "更新失败"));
+            setPhase("error");
+            return;
+          }
+          // 否则是网络错误＝后端被更新器杀掉，符合预期 → 继续轮询健康
+        }
         void pollRestart();
       } catch (e: any) {
-        setError(e?.response?.data?.detail || e?.message || "更新失败");
+        setError(errText(e, "更新失败"));
         setPhase("error");
       }
     })();
@@ -118,18 +134,18 @@ export default function UpdateModal({
         }}
       >
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
-          <span style={{ fontSize: 14 }}>⟳</span>
-          <span style={{ fontSize: 13, fontWeight: 600, letterSpacing: ".04em" }}>
+          <span style={{ fontSize: "var(--fs-14)" }}>⟳</span>
+          <span style={{ fontSize: "var(--fs-13)", fontWeight: 600, letterSpacing: ".04em" }}>
             软件更新{target ? ` · ${target}` : ""}
           </span>
           {!busy && (
             <button className="tbtn" onClick={onClose}
-              style={{ marginLeft: "auto", padding: "1px 8px", fontSize: 11 }}>✕</button>
+              style={{ marginLeft: "auto", padding: "1px 8px", fontSize: "var(--fs-11)" }}>✕</button>
           )}
         </div>
 
         {/* Stage line */}
-        <div style={{ fontSize: 11, color: "var(--t2)", marginBottom: 10, lineHeight: 1.7 }}>
+        <div style={{ fontSize: "var(--fs-11)", color: "var(--t2)", marginBottom: 10, lineHeight: 1.7 }}>
           {phase === "starting" && "正在准备更新…"}
           {phase === "downloading" && (
             <>正在下载安装包… <span style={{ color: "var(--t3)" }}>
@@ -167,7 +183,7 @@ export default function UpdateModal({
         <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
           {phase === "done" && (
             <button className="tbtn" onClick={() => window.location.reload()}
-              style={{ padding: "4px 14px", fontSize: 11, color: "var(--acc)" }}>
+              style={{ padding: "4px 14px", fontSize: "var(--fs-11)", color: "var(--acc)" }}>
               刷新页面
             </button>
           )}
@@ -175,16 +191,16 @@ export default function UpdateModal({
             <>
               <a className="tbtn" href="https://github.com/Hector-xue/IvyeaOps/releases/latest"
                 target="_blank" rel="noreferrer"
-                style={{ padding: "4px 12px", fontSize: 11, textDecoration: "none" }}>
+                style={{ padding: "4px 12px", fontSize: "var(--fs-11)", textDecoration: "none" }}>
                 打开 Release 页面
               </a>
-              <button className="tbtn" onClick={onClose} style={{ padding: "4px 14px", fontSize: 11 }}>
+              <button className="tbtn" onClick={onClose} style={{ padding: "4px 14px", fontSize: "var(--fs-11)" }}>
                 关闭
               </button>
             </>
           )}
           {busy && (
-            <span style={{ fontSize: 10, color: "var(--t3)", alignSelf: "center" }}>
+            <span style={{ fontSize: "var(--fs-10)", color: "var(--t3)", alignSelf: "center" }}>
               更新期间请勿关闭 IvyeaOps 窗口
             </span>
           )}

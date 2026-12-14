@@ -1,15 +1,15 @@
+import Icon from "../../components/Icon";
+import { Button, Card, EmptyState, MetaItem, Notice, PageHeader, Pill, Segmented } from "../../components/ds";
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { useLocation } from "react-router-dom";
 import { useConfirm } from "../../components/ConfirmDialog";
 import BrainMarkdown from "./BrainMarkdown";
 import SheetSelect from "../../components/SheetSelect";
+import KnowledgeGovernancePanel from "./KnowledgeGovernance";
+import MemoryPanel from "./MemoryPanel";
 import {
-  brainChatCreate,
-  brainChatGet,
-  brainChatSendStream,
-  brainChatDeleteMessage,
-  brainChatSessions,
   brainChatStatus,
-  brainChatUpdate,
+  brainChatMigrateToAgent,
   brainDoctor,
   brainFileRead,
   brainFileWrite,
@@ -23,8 +23,6 @@ import {
   brainSearch,
   brainUpload,
   brainUploads,
-  type BrainChatMessage,
-  type BrainChatSession,
   type BrainChatStatus,
   type BrainFileItem,
   type BrainOverview,
@@ -32,39 +30,53 @@ import {
   type BrainUploadItem,
   type BrainUploadResponse,
 } from "../../api/client";
+import {
+  answerResetDiscards,
+  ivyeaAgentChatStream,
+  ivyeaAwaitSessionAnswer,
+  ivyeaChatSession,
+  ivyeaChatSessionDelete,
+  ivyeaChatSessions,
+} from "../../api/ivyeaAgent";
+import { errText } from "../../lib/errText";
 
-type Tab = "chat" | "upload" | "search" | "pages" | "templates" | "overview" | "settings";
+// Unified chat store = the agent's native session library (shared with the
+// floating dock). These lightweight shapes normalize the agent responses for
+// this page's UI.
+type ChatSession = { id: string; title: string; updated?: number };
+type ChatMsg = { id: string; role: string; content: string };
 
-const TABS: { key: Tab; label: string }[] = [
-  { key: "chat", label: "对话" },
-  { key: "upload", label: "上传" },
+const CHAT_ROLES = new Set(["user", "assistant"]);
+function sessionTitle(preview?: string): string {
+  return (preview || "").trim().replace(/\s+/g, " ").slice(0, 50) || "新对话";
+}
+function toChatMessages(sid: string, messages: { role: string; content: string }[]): ChatMsg[] {
+  return (messages || [])
+    .filter((m) => CHAT_ROLES.has(m.role) && (m.content || "").trim())
+    .map((m, i) => ({ id: `${sid}-${i}`, role: m.role, content: m.content || "" }));
+}
+
+type Tab = "governance" | "upload" | "search" | "pages" | "templates" | "settings" | "memory";
+
+// 按**来这一页要干什么**排，不按功能清单排：
+//   搜索 = 找一条知识（最高频，多数人来就是为了这个）
+//   页面 = 看 / 改
+//   上传 = 新增
+//   治理 = 审核·覆盖·时效·冲突（低频，但漏了会出事）
+// 「对话」已删：它和任务台是同一个引擎、同样注入知识检索，却少了工具、审批、
+// 步骤时间线和引证渲染 —— 想问知识库在任务台问就行，这一页专心管知识本身。
+// 「概览」那四个统计数字并进了页头一行，不值一个标签；「设置」收进右上角齿轮。
+const PRIMARY_TABS: { key: Tab; label: string }[] = [
   { key: "search", label: "搜索" },
   { key: "pages", label: "页面" },
-  { key: "templates", label: "亚马逊模板" },
-  { key: "overview", label: "概览" },
-  { key: "settings", label: "设置" },
+  { key: "upload", label: "上传" },
+  { key: "governance", label: "治理中心" },
+  // 记忆和知识是两回事，但都属于"这个大脑里装了什么"，所以同页而不同标签：
+  // 知识是**外部事实**（有来源、要引证），记忆是**关于你的事**（有溯源、要你确认）。
+  { key: "memory", label: "记忆" },
 ];
 
-// 检索范围（GBrain 知识分类，对应后端 ALLOWED_CATEGORIES）
-const SCOPE_OPTIONS: { value: string; label: string }[] = [
-  { value: "", label: "全部知识" },
-  { value: "amazon", label: "Amazon 运营" },
-  { value: "products", label: "产品" },
-  { value: "market", label: "市场" },
-  { value: "ads", label: "广告" },
-  { value: "compliance", label: "合规" },
-  { value: "suppliers", label: "供应商" },
-  { value: "inbox", label: "收件箱" },
-];
-
-// 空状态的 Amazon 运营快捷提问（点击直接发送，先检索知识库再让 Hermes 作答）
-const QUICK_PROMPTS: string[] = [
-  "这个产品广告应该怎么打？给出精准/词组/广泛和否词的初始结构。",
-  "帮我梳理这个 Listing 的 CTR/CVR 优化点（主图、标题、五点、A+）。",
-  "围绕核心词给一份长尾词与关键词布局策略。",
-  "售后/差评场景下，有哪些合规话术和风险规避要点？",
-  "根据知识库里的供应商/采购信息，整理一份比价与跟进清单。",
-];
+// 空状态的 Amazon 运营快捷提问（点击直接发送）
 
 const CATEGORIES = [
   ["inbox", "收件箱"],
@@ -95,19 +107,19 @@ function Stat({ label, value, tone }: { label: string; value: string | number; t
 }
 
 function MiniAlert({ kind, children }: { kind: "ok" | "warn" | "bad" | "info"; children: React.ReactNode }) {
-  const color = kind === "ok" ? "var(--acc)" : kind === "bad" ? "var(--red)" : kind === "warn" ? "var(--amber)" : "var(--blue)";
-  return <div style={{ border: `1px solid ${color}55`, background: `${color}10`, color, padding: "8px 10px", borderRadius: 4, fontSize: 10, lineHeight: 1.6 }}>{children}</div>;
+  return <Notice tone={kind === "ok" ? "good" : kind === "info" ? "neutral" : kind}>{children}</Notice>;
 }
 
 function ResultCard({ item, onOpen }: { item: BrainSearchItem; onOpen: (slug: string) => void }) {
   return (
-    <div className="card" style={{ padding: "10px 12px", cursor: "pointer" }} onClick={() => onOpen(item.slug)}>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
-        <span className="tag tg">{Number(item.score || 0).toFixed(3)}</span>
-        <span style={{ color: "var(--t)", fontSize: 12 }}>{item.slug}</span>
-      </div>
-      <pre style={{ whiteSpace: "pre-wrap", color: "var(--t2)", fontSize: 10.5, lineHeight: 1.6, fontFamily: "var(--font)" }}>{item.snippet}</pre>
-    </div>
+    <button className="dsx-card brx-hit" onClick={() => onOpen(item.slug)}>
+      <span className="brx-hit-hd">
+        <Icon name="file" size={15} />
+        <span className="brx-hit-slug">{item.slug}</span>
+        <span className="brx-hit-score dsx-num" title="相关度">{Number(item.score || 0).toFixed(3)}</span>
+      </span>
+      <span className="brx-hit-snip">{item.snippet}</span>
+    </button>
   );
 }
 
@@ -116,15 +128,27 @@ function safePathFromSlug(slug: string): string {
   return s.endsWith(".md") ? s : `${s}.md`;
 }
 
+const ALL_TABS = PRIMARY_TABS;
+
 function getInitialTab(): Tab {
   const p = new URLSearchParams(window.location.search);
   const t = p.get("tab") as Tab | null;
-  return TABS.some((x) => x.key === t) ? (t as Tab) : "chat";
+  return ALL_TABS.some((x) => x.key === t) ? (t as Tab) : "search";
 }
 
 export default function Brain() {
   const confirm = useConfirm();
+  const location = useLocation();
   const [tab, setTabState] = useState<Tab>(getInitialTab);
+
+  // 路由导航（点侧边栏「知识库工作台」）时按导航目标的 query 重置 tab：无 ?tab=
+  // 就回到「对话」。此前 setTab 用 replaceState 把 ?tab=governance 写进地址栏，
+  // 刷新/重进都会带着它，"点进来就是治理中心"。页内切 tab 走 replaceState，
+  // 不触发 router location 变化，所以不会跟这里打架；深链 ?tab=xxx 仍然尊重。
+  useEffect(() => {
+    const t = new URLSearchParams(location.search).get("tab") as Tab | null;
+    setTabState(ALL_TABS.some((x) => x.key === t) ? (t as Tab) : "search");
+  }, [location.key]); // eslint-disable-line react-hooks/exhaustive-deps
   const [overview, setOverview] = useState<BrainOverview | null>(null);
   const [files, setFiles] = useState<BrainFileItem[]>([]);
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
@@ -140,19 +164,18 @@ export default function Brain() {
   const [flash, setFlash] = useState<string | null>(null);
 
   const [chatStatus, setChatStatus] = useState<BrainChatStatus | null>(null);
-  const [sessions, setSessions] = useState<BrainChatSession[]>([]);
-  const [activeSession, setActiveSession] = useState<BrainChatSession | null>(null);
-  const [messages, setMessages] = useState<BrainChatMessage[]>([]);
+  const [sessions, setSessions] = useState<ChatSession[]>([]);
+  const [activeSession, setActiveSession] = useState<ChatSession | null>(null);
+  const [messages, setMessages] = useState<ChatMsg[]>([]);
   const [chatInput, setChatInput] = useState("");
   const [sending, setSending] = useState(false);
+  const [liveStatus, setLiveStatus] = useState("");
   const [savingKb, setSavingKb] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [sessionFilter, setSessionFilter] = useState("");
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [renameValue, setRenameValue] = useState("");
-  const [chatScope, setChatScope] = useState("");
   const [isMobile, setIsMobile] = useState(() => window.innerWidth <= 760);
   const [sessionSheetOpen, setSessionSheetOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
 
   const [uploadFile, setUploadFile] = useState<File | null>(null);
   const [uploadCategory, setUploadCategory] = useState("inbox");
@@ -167,7 +190,7 @@ export default function Brain() {
     setTabState(next);
     const url = new URL(window.location.href);
     url.searchParams.set("tab", next);
-    if (next !== "chat") url.searchParams.delete("session");
+    url.searchParams.delete("session");   // 对话已移到任务台，这一页不再有会话概念
     window.history.replaceState({}, "", url.toString());
   }, []);
 
@@ -186,64 +209,45 @@ export default function Brain() {
       setOverview(o);
       setChatStatus(status);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "概览加载失败");
+      setErr(errText(e, "概览加载失败"));
     }
   }, []);
 
   const loadFiles = useCallback(async () => {
     try {
       const r = await brainFiles();
-      setFiles(r.files);
-      setSelectedPath((prev) => prev || r.files[0]?.path || "");
+      // `?? []` 不是防御性编程的形式主义：这几个字段一旦是 undefined，
+      // 下面 files.length / files.map 就会抛，而 React 的错误边界会把**整页**
+      // 换成"页面渲染出错"，只能刷新。一个字段缺失不该让整页消失。
+      setFiles(r.files ?? []);
+      setSelectedPath((prev) => prev || r.files?.[0]?.path || "");
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "文件列表加载失败");
+      setErr(errText(e, "文件列表加载失败"));
     }
   }, []);
 
   const loadUploads = useCallback(async () => {
     try {
       const r = await brainUploads();
-      setUploadHistory(r.uploads);
+      setUploadHistory(r.uploads ?? []);
     } catch {
       // non-critical
     }
   }, []);
 
-  const loadSession = useCallback(async (sessionId: string) => {
-    const r = await brainChatGet(sessionId);
-    setActiveSession(r.session);
-    setMessages(r.messages);
-    setActiveSessionUrl(sessionId);
-  }, [setActiveSessionUrl]);
+  const refreshSessions = useCallback(async (): Promise<ChatSession[]> => {
+    const list = await ivyeaChatSessions(50);
+    const normalized = (list.sessions || []).map((s) => ({ id: s.id, title: sessionTitle(s.preview), updated: s.updated }));
+    setSessions(normalized);
+    return normalized;
+  }, []);
 
-  const loadChat = useCallback(async () => {
-    try {
-      const list = await brainChatSessions();
-      setSessions(list.sessions);
-      const params = new URLSearchParams(window.location.search);
-      const target = params.get("session") || localStorage.getItem("brain.lastSessionId") || list.sessions[0]?.id;
-      if (target && list.sessions.some((s) => s.id === target)) {
-        await loadSession(target);
-      } else if (list.sessions[0]) {
-        await loadSession(list.sessions[0].id);
-      } else {
-        const created = await brainChatCreate("新知识对话", "amazon_operator");
-        setSessions([created.session]);
-        setActiveSession(created.session);
-        setMessages(created.messages);
-        setActiveSessionUrl(created.session.id);
-      }
-    } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "会话加载失败");
-    }
-  }, [loadSession, setActiveSessionUrl]);
 
   useEffect(() => {
     loadOverview();
     loadFiles();
     loadUploads();
-    loadChat();
-  }, [loadOverview, loadFiles, loadUploads, loadChat]);
+  }, [loadOverview, loadFiles, loadUploads]);
 
   useEffect(() => {
     const check = () => setIsMobile(window.innerWidth <= 760);
@@ -253,8 +257,9 @@ export default function Brain() {
 
   const selectedFile = useMemo(() => files.find((f) => f.path === selectedPath), [files, selectedPath]);
   const stats = overview?.stats;
-  const embedOn = overview && (overview.embed_configured ?? overview.openai_configured);
-  const noEmbed = overview && !embedOn;
+  // The front door is IvyeaAgent; the legacy GBrain readiness/embedding notices
+  // (Ollama, gbrain bin, version-compat) only matter when we've degraded to it.
+  const legacyGbrainMode = chatStatus?.provider !== "ivyea-agent";
 
   const openFile = useCallback(async (path: string) => {
     if (!path) return;
@@ -266,7 +271,7 @@ export default function Brain() {
       setContent(r.content);
       setTab("pages");
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "读取失败");
+      setErr(errText(e, "读取失败"));
     } finally {
       setLoading(false);
     }
@@ -283,11 +288,11 @@ export default function Brain() {
     setErr(null);
     try {
       const r = await brainSearch(q, mode);
-      setResults(r.items);
+      setResults(r.items ?? []);
       setRawResult(r.raw);
       if (r.items.length === 0 && r.raw) setFlash("没有解析到标准结果，已显示原始输出。");
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "搜索失败");
+      setErr(errText(e, "搜索失败"));
     } finally {
       setLoading(false);
     }
@@ -303,7 +308,7 @@ export default function Brain() {
       setContent(r.content);
       setTab("pages");
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "页面打开失败");
+      setErr(errText(e, "页面打开失败"));
     } finally {
       setLoading(false);
     }
@@ -328,7 +333,7 @@ export default function Brain() {
       }
       await loadFiles();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "保存失败");
+      setErr(errText(e, "保存失败"));
     } finally {
       setSaving(false);
     }
@@ -348,150 +353,37 @@ export default function Brain() {
       const d = await brainDoctor();
       setFlash(JSON.stringify(d, null, 2));
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "Doctor 失败");
+      setErr(errText(e, "Doctor 失败"));
     } finally {
       setLoading(false);
     }
   };
 
-  const newChat = async () => {
-    setSending(true);
-    setErr(null);
-    try {
-      const r = await brainChatCreate("新知识对话", "amazon_operator");
-      setSessions((prev) => [r.session, ...prev]);
-      setActiveSession(r.session);
-      setMessages(r.messages);
-      setTab("chat");
-      setActiveSessionUrl(r.session.id);
-    } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "新建会话失败");
-    } finally {
-      setSending(false);
-    }
-  };
 
-  const archiveChat = async (sessionId: string) => {
-    try {
-      await brainChatUpdate(sessionId, { archived: true });
-      await loadChat();
-    } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "归档失败");
-    }
-  };
-
-  const runStream = async (sessionId: string, body: { content?: string; regenerate?: boolean; category?: string }, tmpAsst: string, tmpUser?: string) => {
-    await brainChatSendStream(sessionId, body, (evt) => {
-      if (evt.type === "start") {
-        setMessages((prev) => prev.map((m) => {
-          if (tmpUser && m.id === tmpUser && evt.user_message) return evt.user_message;
-          if (m.id === tmpAsst) return { ...m, citations: evt.citations || [] };
-          return m;
-        }));
-      } else if (evt.type === "token") {
-        setMessages((prev) => prev.map((m) => (m.id === tmpAsst ? { ...m, content: m.content + evt.text } : m)));
-      } else if (evt.type === "done") {
-        setMessages((prev) => prev.map((m) => (m.id === tmpAsst ? { ...evt.assistant_message, _engine: evt.engine, _citCount: evt.citations_count } : m)));
-      } else if (evt.type === "error") {
-        throw new Error(evt.detail);
-      }
-    });
-  };
-
-  const sendChat = async (override?: string) => {
-    const text = (override ?? chatInput).trim();
-    if (!text || !activeSession || sending) return;
-    const sid = activeSession.id;
-    setSending(true);
-    setErr(null);
-    setChatInput("");
-    const tmpUser = `local-u-${Date.now()}`;
-    const tmpAsst = `local-a-${Date.now()}`;
-    const now = new Date().toISOString();
-    setMessages((prev) => [
-      ...prev,
-      { id: tmpUser, session_id: sid, role: "user", content: text, citations: [], created_at: now },
-      { id: tmpAsst, session_id: sid, role: "assistant", content: "", citations: [], created_at: now },
-    ]);
-    try {
-      await runStream(sid, { content: text, category: chatScope || undefined }, tmpAsst, tmpUser);
-      const list = await brainChatSessions();
-      setSessions(list.sessions);
-    } catch (e: any) {
-      setErr(e?.message ?? "发送失败");
-      setMessages((prev) => prev.filter((m) => m.id !== tmpAsst && m.id !== tmpUser));
-      setChatInput(text);
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const regenerate = async () => {
-    if (!activeSession || sending) return;
-    const sid = activeSession.id;
-    const lastAsst = [...messages].reverse().find((m) => m.role === "assistant" && !m.id.startsWith("local-"));
-    if (!lastAsst) return;
-    setSending(true);
-    setErr(null);
-    const tmpAsst = `local-a-${Date.now()}`;
-    setMessages((prev) => [
-      ...prev.filter((m) => m.id !== lastAsst.id),
-      { id: tmpAsst, session_id: sid, role: "assistant", content: "", citations: lastAsst.citations, created_at: new Date().toISOString() },
-    ]);
-    try {
-      await runStream(sid, { regenerate: true, category: chatScope || undefined }, tmpAsst);
-    } catch (e: any) {
-      setErr(e?.message ?? "重新生成失败");
-      try { await loadSession(sid); } catch { /* keep error */ }
-    } finally {
-      setSending(false);
-    }
-  };
-
-  const deleteMessage = async (m: BrainChatMessage) => {
-    if (m.id.startsWith("local-")) return;
-    const ok = await confirm({ title: "删除该消息", message: "删除后无法恢复。", confirmText: "删除", danger: true });
+  const deleteSession = async (sessionId: string) => {
+    const ok = await confirm({ title: "删除该会话", message: "删除后无法恢复，浮标里的这条历史也会一并删除。", confirmText: "删除", danger: true });
     if (!ok) return;
     try {
-      await brainChatDeleteMessage(m.id);
-      setMessages((prev) => prev.filter((x) => x.id !== m.id));
+      await ivyeaChatSessionDelete(sessionId);
+      if (activeSession?.id === sessionId) {
+        setActiveSession(null);
+        setMessages([]);
+      }
+      await refreshSessions();
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "删除失败");
+      setErr(errText(e, "删除失败"));
     }
   };
 
-  const copyMessage = (m: BrainChatMessage) => {
+const copyMessage = (m: ChatMsg) => {
     navigator.clipboard?.writeText(m.content).then(() => {
       setCopiedId(m.id);
       setTimeout(() => setCopiedId((id) => (id === m.id ? null : id)), 1500);
     });
   };
 
-  const beginRename = (s: BrainChatSession) => {
-    setRenamingId(s.id);
-    setRenameValue(s.title || "");
-  };
 
-  const commitRename = async (sessionId: string) => {
-    const title = renameValue.trim();
-    setRenamingId(null);
-    const current = sessions.find((s) => s.id === sessionId);
-    if (!title || title === (current?.title || "")) return;
-    try {
-      await brainChatUpdate(sessionId, { title });
-      setSessions((prev) => prev.map((s) => (s.id === sessionId ? { ...s, title } : s)));
-      if (activeSession?.id === sessionId) setActiveSession((a) => (a ? { ...a, title } : a));
-    } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "重命名失败");
-    }
-  };
-
-  const quickAsk = (text: string) => {
-    if (sending || !activeSession) return;
-    void sendChat(text);
-  };
-
-  const saveAsKnowledge = async (m: BrainChatMessage) => {
+  const saveAsKnowledge = async (m: ChatMsg) => {
     if (savingKb) return;
     setSavingKb(m.id);
     setErr(null);
@@ -500,7 +392,7 @@ export default function Brain() {
       setFlash(`已存入知识库：${r.saved_path || "已保存"}`);
       await Promise.all([loadFiles(), loadOverview()]);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "存入知识库失败");
+      setErr(errText(e, "存入知识库失败"));
     } finally {
       setSavingKb(null);
     }
@@ -520,7 +412,7 @@ export default function Brain() {
       setFlash(`已保存知识：${r.saved_path}`);
       await Promise.all([loadFiles(), loadOverview(), loadUploads()]);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "上传失败");
+      setErr(errText(e, "上传失败"));
     } finally {
       setSaving(false);
     }
@@ -542,7 +434,7 @@ export default function Brain() {
       setPasteText("");
       await Promise.all([loadFiles(), loadOverview(), loadUploads()]);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "粘贴入库失败");
+      setErr(errText(e, "粘贴入库失败"));
     } finally {
       setSaving(false);
     }
@@ -561,297 +453,148 @@ export default function Brain() {
       setUrlInput("");
       await Promise.all([loadFiles(), loadOverview(), loadUploads()]);
     } catch (e: any) {
-      setErr(e?.response?.data?.detail ?? e.message ?? "URL抓取失败");
+      setErr(errText(e, "URL抓取失败"));
     } finally {
       setSaving(false);
     }
   };
 
+  const catCount = new Set(files.map((f) => String((f as any).category || "其他"))).size;
   return (
-    <div className={tab === "chat" ? "brain-page-chat" : undefined}>
-      <div className="ptitle">/ GBrain 知识库</div>
+    <div className="brx dsx-enter">
+      {/* 页头一行说清"这个库现在什么样" —— 原来这四个数字自己占一个「概览」标签，
+          而看一眼数字不值得切一次标签。设置收进右边的齿轮，它是最低频的那个。 */}
+      <PageHeader<Tab>
+        title="知识库"
+        meta={<>
+          <MetaItem><b className="dsx-num">{files.length}</b> 张知识卡</MetaItem>
+          <MetaItem><b className="dsx-num">{catCount || "-"}</b> 个分类</MetaItem>
+          <MetaItem tone={chatStatus?.configured ? "good" : "warn"}>
+            {chatStatus?.provider === "ivyea-agent" ? "IvyeaAgent" : (chatStatus?.provider || "引擎未知")}{chatStatus?.configured ? " 已接入" : " 不可用"}
+          </MetaItem>
+        </>}
+        actions={<>
+          {tab !== "governance" && tab !== "memory" && <Button icon="regenerate" onClick={() => { loadOverview(); loadFiles(); loadUploads(); }}>刷新</Button>}
+          <Button kind="ghost" icon="settings" onClick={() => setTab("settings")} title="知识库设置">设置</Button>
+        </>}
+        tabs={PRIMARY_TABS} tab={PRIMARY_TABS.some((t) => t.key === tab) ? tab : undefined} onTab={setTab}
+      />
 
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, flexWrap: "wrap" }}>
-        <span className="tag tg">LOCAL BRAIN</span>
-        {!isMobile && <span style={{ color: "var(--t2)", fontSize: 11 }}>上传 / 对话 / 编辑本地知识库：先检索 GBrain，再调用本机 Hermes 对话；不新增公网端口</span>}
-        <button className="tbtn" onClick={() => { loadOverview(); loadFiles(); loadUploads(); loadChat(); }} style={{ marginLeft: "auto" }}>刷新</button>
-      </div>
-
-      {err && <div style={{ marginBottom: 10 }}><MiniAlert kind="bad">{err}</MiniAlert></div>}
-      {overview?.ready && overview.ready.version_compatible === false && (
-        <div style={{ marginBottom: 10 }}><MiniAlert kind="bad">{overview.ready.hint || "GBrain 版本不兼容，知识库未就绪。"}请到「系统配置 → 系统状态」对 GBrain 执行「安装/修复」（会清掉旧版本并装回兼容版）。</MiniAlert></div>
+      {err && tab !== "governance" && <div className="brx-gap"><MiniAlert kind="bad">{err}</MiniAlert></div>}
+      {legacyGbrainMode && tab !== "governance" && overview?.ready && overview.ready.version_compatible === false && (
+        <div className="brx-gap"><MiniAlert kind="bad">{overview.ready.hint || "GBrain 版本不兼容，知识库未就绪。"}请到「系统配置 → 系统状态」对 GBrain 执行「安装/修复」（会清掉旧版本并装回兼容版）。</MiniAlert></div>
       )}
-      {overview?.ready && overview.ready.db_ready && overview.ready.actions?.length > 0 && (
-        <div style={{ marginBottom: 10 }}><MiniAlert kind="ok">已自动配置：{overview.ready.actions.join("；")}。</MiniAlert></div>
+      {legacyGbrainMode && tab !== "governance" && overview?.ready && overview.ready.db_ready && overview.ready.actions?.length > 0 && (
+        <div className="brx-gap"><MiniAlert kind="ok">已自动配置：{overview.ready.actions.join("；")}。</MiniAlert></div>
       )}
-      {overview?.ready && overview.ready.db_ready && !overview.ready.embed_ready && overview.ready.hint && (
-        <div style={{ marginBottom: 10 }}><MiniAlert kind="info">{overview.ready.hint}</MiniAlert></div>
+      {legacyGbrainMode && tab !== "governance" && overview?.ready && overview.ready.db_ready && !overview.ready.embed_ready && overview.ready.hint && (
+        <div className="brx-gap"><MiniAlert kind="info">{overview.ready.hint}</MiniAlert></div>
       )}
-      {flash && <div style={{ marginBottom: 10 }}><MiniAlert kind="info"><pre style={{ whiteSpace: "pre-wrap", fontFamily: "var(--font)" }}>{flash}</pre></MiniAlert></div>}
-      {noEmbed && <div style={{ marginBottom: 10 }}><MiniAlert kind="warn">未配置 Embedding：当前以关键词检索为主（功能正常）。如需语义检索，<a href="/hub-settings" style={{ color: "var(--acc)" }}>前往系统配置 → 智能体 → 知识库语义检索 →</a> 选择服务商（Ollama 本地免费）。</MiniAlert></div>}
-      {chatStatus && !chatStatus.configured && tab === "chat" && <div style={{ marginBottom: 10 }}><MiniAlert kind="warn">Hermes 对话不可用：没有找到 hermes CLI。上传、搜索、页面编辑仍可用。</MiniAlert></div>}
+      {flash && tab !== "governance" && <div className="brx-gap"><MiniAlert kind="ok"><span className="brx-pre">{flash}</span></MiniAlert></div>}
 
-      <div className="tabs" style={{ overflowX: "auto" }}>
-        {TABS.map((t) => <button key={t.key} className={"tab" + (tab === t.key ? " active" : "")} onClick={() => setTab(t.key)}>{t.label}</button>)}
-      </div>
+      {tab === "governance" && <KnowledgeGovernancePanel />}
 
-      {tab === "chat" && (
-        <>
-          {/* Mobile: sessions bottom sheet */}
-          {isMobile && sessionSheetOpen && (
-            <div style={{ position: "fixed", inset: 0, zIndex: 897, background: "rgba(0,0,0,.5)" }} onClick={() => setSessionSheetOpen(false)} />
-          )}
-          {isMobile && (
-            <div style={{
-              position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 898,
-              maxHeight: "60vh", background: "var(--bg1)",
-              borderRadius: "16px 16px 0 0",
-              display: "flex", flexDirection: "column",
-              boxShadow: "0 -4px 32px rgba(0,0,0,.4)",
-              transform: sessionSheetOpen ? "translateY(0)" : "translateY(110%)",
-              transition: "transform .25s cubic-bezier(.4,0,.2,1)",
-            }}>
-              <div style={{ display: "flex", justifyContent: "center", padding: "10px 0 4px", flexShrink: 0 }}>
-                <div style={{ width: 36, height: 4, borderRadius: 2, background: "var(--b2)" }} />
-              </div>
-              <div style={{ display: "flex", alignItems: "center", padding: "2px 16px 10px", flexShrink: 0, borderBottom: "1px solid var(--b)" }}>
-                <span style={{ fontSize: 14, fontWeight: 600, color: "var(--t)", flex: 1 }}>会话列表</span>
-                <button className="tbtn" onClick={newChat} disabled={sending} style={{ marginRight: 8 }}>＋ 新建</button>
-                <button onClick={() => setSessionSheetOpen(false)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--t3)", fontSize: 18, padding: "0 2px", lineHeight: 1 }}>✕</button>
-              </div>
-              <div style={{ overflowY: "auto", flex: 1 }}>
-                {sessions.map((s) => (
-                  <div
-                    key={s.id}
-                    onClick={() => { loadSession(s.id); setSessionSheetOpen(false); }}
-                    style={{
-                      padding: "12px 16px", cursor: "pointer", borderBottom: "1px solid var(--b)",
-                      background: s.id === activeSession?.id ? "color-mix(in srgb, var(--acc) 10%, transparent)" : undefined,
-                      display: "flex", alignItems: "center", gap: 10, transition: "background .12s",
-                    }}
-                  >
-                    <span style={{ flex: 1, fontSize: 13, color: s.id === activeSession?.id ? "var(--acc)" : "var(--t)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontWeight: s.id === activeSession?.id ? 600 : 400 }}>{s.title || "新对话"}</span>
-                    <button onClick={(e) => { e.stopPropagation(); archiveChat(s.id); setSessionSheetOpen(false); }} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--t3)", fontSize: 11, padding: "2px 6px", flexShrink: 0 }}>归档</button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
+      {tab === "memory" && <MemoryPanel />}
 
-          <div style={{ display: "grid", gridTemplateColumns: isMobile ? "1fr" : "160px minmax(0, 1fr)", gap: 10, minHeight: 320, flex: 1 }} className="brain-chat-grid">
-            {/* Sessions panel — desktop only */}
-            {!isMobile && (
-              <div className="card" style={{ overflow: "auto" }}>
-                <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
-                  <div className="ct" style={{ margin: 0, flex: 1 }}>SESSIONS</div>
-                  <button className="tbtn" onClick={newChat} disabled={sending}>新建</button>
-                </div>
-                <input className="inp" value={sessionFilter} onChange={(e) => setSessionFilter(e.target.value)} placeholder="搜索会话..." style={{ marginBottom: 8, padding: "4px 8px", fontSize: 10 }} />
-                <div style={{ display: "grid", gap: 4 }}>
-                  {sessions.filter((s) => !sessionFilter.trim() || (s.title || "新对话").toLowerCase().includes(sessionFilter.trim().toLowerCase())).map((s) => (
-                    renamingId === s.id ? (
-                      <input
-                        key={s.id}
-                        className="inp"
-                        autoFocus
-                        value={renameValue}
-                        onChange={(e) => setRenameValue(e.target.value)}
-                        onBlur={() => commitRename(s.id)}
-                        onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commitRename(s.id); } else if (e.key === "Escape") { setRenamingId(null); } }}
-                        style={{ padding: "4px 7px", fontSize: 10, borderColor: "var(--acc)" }}
-                      />
-                    ) : (
-                      <div key={s.id} style={{ display: "flex", alignItems: "center", gap: 2, border: "1px solid " + (s.id === activeSession?.id ? "var(--acc)" : "var(--b)"), borderRadius: 5, overflow: "hidden" }}>
-                        <button className="tbtn" onClick={() => loadSession(s.id)} title={s.title || "新对话"} style={{ flex: 1, minWidth: 0, textAlign: "left", border: "none", color: s.id === activeSession?.id ? "var(--acc)" : "var(--t2)", padding: "5px 8px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", fontSize: 10 }}>
-                          {s.title || "新对话"}
-                        </button>
-                        <button onClick={(e) => { e.stopPropagation(); beginRename(s); }} title="重命名" style={{ background: "none", border: "none", cursor: "pointer", color: "var(--t3)", fontSize: 11, padding: "2px 6px", flexShrink: 0 }}>✎</button>
-                      </div>
-                    )
-                  ))}
-                  {sessions.length > 0 && sessions.filter((s) => !sessionFilter.trim() || (s.title || "新对话").toLowerCase().includes(sessionFilter.trim().toLowerCase())).length === 0 && (
-                    <div style={{ color: "var(--t3)", fontSize: 10, padding: "4px 2px" }}>无匹配会话</div>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {/* Chat panel */}
-            <div className="card" style={{ padding: 0, overflow: "hidden", display: "flex", flexDirection: "column", minHeight: 0 }}>
-              <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", borderBottom: "1px solid var(--b)", flexWrap: "wrap", flexShrink: 0 }}>
-                <span style={{ color: "var(--t)", fontSize: 12, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{activeSession?.title || "知识库对话"}</span>
-                {isMobile && (
-                  <button className="tbtn" onClick={() => setSessionSheetOpen(true)}>≡ 会话</button>
-                )}
-                {activeSession && <button className="tbtn" onClick={() => archiveChat(activeSession.id)}>归档</button>}
-              </div>
-              <div style={{ flex: 1, minHeight: 0, overflow: "auto", padding: 12, display: "grid", gap: 10, alignContent: "start" }}>
-                {!messages.length && (
-                  <div style={{ display: "grid", gap: 10 }}>
-                    <div style={{ color: "var(--t3)", fontSize: 12 }}>直接提问，系统会先检索知识库，再调用本机 Hermes 生成回答，并在消息下方显示引用来源。或从下面的常用问题开始：</div>
-                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                      {QUICK_PROMPTS.map((p, i) => (
-                        <button key={i} className="tbtn" onClick={() => quickAsk(p)} disabled={sending} style={{ textAlign: "left", padding: "6px 10px", fontSize: 11, maxWidth: 360, whiteSpace: "normal", lineHeight: 1.5 }}>
-                          {p}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                {(() => {
-                  const lastAssistantId = [...messages].reverse().find((x) => x.role === "assistant" && !x.id.startsWith("local-"))?.id;
-                  return messages.map((m) => (
-                  <div key={m.id} style={{ justifySelf: m.role === "user" ? "end" : "start", maxWidth: m.role === "user" ? "88%" : "94%" }}>
-                    <div style={{ border: "1px solid var(--b)", background: m.role === "user" ? "rgba(47,129,247,.13)" : "rgba(255,255,255,.03)", color: "var(--t)", padding: "9px 11px", borderRadius: 8, fontSize: 12, lineHeight: 1.65 }}>
-                      {m.role === "assistant"
-                        ? (m.content ? <BrainMarkdown>{m.content}</BrainMarkdown> : <span style={{ color: "var(--t3)" }}>{sending ? "生成中…" : "（空回答）"}</span>)
-                        : <div style={{ whiteSpace: "pre-wrap" }}>{m.content}</div>}
-                    </div>
-                    {m.role === "assistant" && m.citations?.length > 0 && (
-                      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 6, alignItems: "center" }}>
-                        <span style={{ color: "var(--t3)", fontSize: 10 }}>来源</span>
-                        {m.citations.map((c, i) => (
-                          <button key={`${c.slug}-${i}`} className="tbtn" onClick={() => c.slug && openSlug(c.slug)} title={c.snippet?.slice(0, 200)} style={{ padding: "1px 7px", fontSize: 10, maxWidth: 220, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                            {c.slug || c.snippet?.slice(0, 24) || "片段"}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    {m.role === "assistant" && (m as any)._engine && (
-                      <div style={{ marginTop: 5, fontSize: 10, color: "var(--t3)", display: "flex", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-                        <span style={{ border: "1px solid var(--b)", borderRadius: 4, padding: "0 5px" }}>
-                          {(m as any)._engine === "hermes" ? "Hermes 本机模型" : "兜底大模型"}
-                        </span>
-                        <span>·</span>
-                        <span>{(m as any)._citCount > 0 ? `检索命中知识 ${(m as any)._citCount} 条` : "未命中知识库（凭模型常识作答）"}</span>
-                      </div>
-                    )}
-                    {m.role === "assistant" && !m.id.startsWith("local-") && (
-                      <div style={{ display: "flex", gap: 6, marginTop: 5, flexWrap: "wrap" }}>
-                        <button className="tbtn" onClick={() => copyMessage(m)} style={{ padding: "1px 8px", fontSize: 10 }}>{copiedId === m.id ? "已复制" : "复制"}</button>
-                        <button className="tbtn" onClick={() => saveAsKnowledge(m)} disabled={savingKb === m.id} style={{ padding: "1px 8px", fontSize: 10 }}>{savingKb === m.id ? "存入中..." : "存为知识"}</button>
-                        {m.id === lastAssistantId && <button className="tbtn" onClick={regenerate} disabled={sending} style={{ padding: "1px 8px", fontSize: 10 }}>重新生成</button>}
-                        <button className="tbtn" onClick={() => deleteMessage(m)} style={{ padding: "1px 8px", fontSize: 10, color: "var(--red)" }}>删除</button>
-                      </div>
-                    )}
-                  </div>
-                  ));
-                })()}
-              </div>
-              <div style={{ display: "flex", gap: 8, padding: 10, borderTop: "1px solid var(--b)", flexShrink: 0, alignItems: "stretch" }}>
-                <textarea className="inp" value={chatInput} onChange={(e) => setChatInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); sendChat(); } }} placeholder="输入问题，Enter 发送（Shift+Enter 换行）" style={{ minHeight: 54, maxHeight: 140, flex: 1, resize: "vertical" }} />
-                <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                  <SheetSelect className="inp" value={chatScope} onChange={setChatScope} title="限定检索范围" style={{ padding: "4px 6px", fontSize: 10 }}
-                    options={SCOPE_OPTIONS} />
-                  <button className="tbtn" onClick={() => sendChat()} disabled={sending || !chatInput.trim()} style={{ flex: 1 }}>{sending ? "发送中..." : "发送"}</button>
-                </div>
-              </div>
-            </div>
-          </div>
-        </>
-      )}
 
       {tab === "upload" && (
-        <div className="g2" style={{ alignItems: "start" }}>
-          <div className="card">
-            <div className="ct">ADD KNOWLEDGE</div>
-            <div style={{ display: "flex", gap: 6, marginBottom: 10, flexWrap: "wrap" }}>
-              <button className={"tbtn" + (uploadMode === "paste" ? " active" : "")} onClick={() => setUploadMode("paste")}>粘贴文本</button>
-              <button className={"tbtn" + (uploadMode === "file" ? " active" : "")} onClick={() => setUploadMode("file")}>上传文件</button>
-              <button className={"tbtn" + (uploadMode === "url" ? " active" : "")} onClick={() => setUploadMode("url")}>URL 抓取</button>
+        <div className="brx-split">
+          <Card title="添加知识" desc="后端会自动识别标题、目录、标签和摘要；目录不存在会在知识库根目录下安全新建">
+            <div className="brx-form">
+              <Segmented<string> value={uploadMode} onChange={(v) => setUploadMode(v as typeof uploadMode)} options={[
+                { value: "paste", label: "粘贴文本" }, { value: "file", label: "上传文件" }, { value: "url", label: "抓取网页" },
+              ]} />
+              {uploadMode === "paste" ? (
+                <>
+                  <textarea className="dsx-input brx-paste" value={pasteText} onChange={(e) => setPasteText(e.target.value)}
+                            placeholder="粘贴运营笔记、售后模板、供应商信息、广告复盘等正文…" />
+                  <div className="brx-form-foot">
+                    <span className="dsx-num brx-dim">{pasteText.trim().length.toLocaleString()} 字</span>
+                    <Button kind="primary" onClick={doIngestText} disabled={saving || !pasteText.trim()}>{saving ? "分析入库中…" : "自动分析并入库"}</Button>
+                  </div>
+                </>
+              ) : uploadMode === "url" ? (
+                <>
+                  <label className="brx-field"><span>网页链接</span>
+                    <input className="dsx-input" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://…" /></label>
+                  <div className="brx-dim">会自动抓取网页、提取正文、分析整理后入库。</div>
+                  <div className="brx-form-foot"><span /><Button kind="primary" onClick={doIngestUrl} disabled={saving || !urlInput.trim()}>{saving ? "抓取分析中…" : "抓取并入库"}</Button></div>
+                </>
+              ) : (
+                <>
+                  <label className="brx-pick">
+                    <Icon name="attach" size={18} />
+                    <span>{uploadFile ? uploadFile.name : "选择文件：md / txt / csv / json / xlsx / pdf，单个不超过 10MB"}</span>
+                    <input type="file" accept=".md,.txt,.csv,.json,.xlsx,.pdf" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} />
+                  </label>
+                  <label className="brx-field"><span>标题</span>
+                    <input className="dsx-input" value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} placeholder="可留空，用文件名" /></label>
+                  <label className="brx-field"><span>分类</span>
+                    <SheetSelect className="inp" value={uploadCategory} onChange={setUploadCategory} title="选择分类"
+                      options={CATEGORIES.map(([k, v]) => ({ value: k, label: v }))} /></label>
+                  <div className="brx-form-foot"><span className="brx-dim">上传后转成 Markdown 再入库</span><Button kind="primary" onClick={doUpload} disabled={saving}>{saving ? "上传导入中…" : "上传并导入"}</Button></div>
+                </>
+              )}
             </div>
-            {uploadMode === "paste" ? (
-              <div style={{ display: "grid", gap: 10 }}>
-                <MiniAlert kind="info">直接粘贴正文即可。后端会自动识别标题、目录、标签和摘要，目录不存在会在知识库根目录下安全新建；前端不传目录，避免路径误写。</MiniAlert>
-                <textarea className="inp" value={pasteText} onChange={(e) => setPasteText(e.target.value)} placeholder="粘贴运营笔记、售后模板、供应商信息、广告复盘等正文..." style={{ minHeight: 260, resize: "vertical", lineHeight: 1.65 }} />
-                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-                  <span style={{ color: "var(--t3)", fontSize: 10 }}>{pasteText.trim().length.toLocaleString()} chars</span>
-                  <button className="tbtn" onClick={doIngestText} disabled={saving || !pasteText.trim()}>{saving ? "分析入库中..." : "自动分析并入库"}</button>
-                </div>
-              </div>
-            ) : uploadMode === "url" ? (
-              <div style={{ display: "grid", gap: 10 }}>
-                <MiniAlert kind="info">粘贴网页链接，系统会自动抓取内容、提取正文、分析整理后入库。</MiniAlert>
-                <input className="inp" value={urlInput} onChange={(e) => setUrlInput(e.target.value)} placeholder="https://..." />
-                <button className="tbtn" onClick={doIngestUrl} disabled={saving || !urlInput.trim()}>{saving ? "抓取分析中..." : "抓取并入库"}</button>
-              </div>
-            ) : (
-              <div style={{ display: "grid", gap: 10 }}>
-                <input className="inp" type="file" accept=".md,.txt,.csv,.json,.xlsx,.pdf" onChange={(e) => setUploadFile(e.target.files?.[0] || null)} />
-                <input className="inp" value={uploadTitle} onChange={(e) => setUploadTitle(e.target.value)} placeholder="标题，可留空使用文件名" />
-                <SheetSelect className="inp" value={uploadCategory} onChange={setUploadCategory} title="选择分类"
-                  options={CATEGORIES.map(([k, v]) => ({ value: k, label: v }))} />
-                <MiniAlert kind="info">支持 md/txt/csv/json/xlsx/pdf，单文件 10MB。上传后会转为 Markdown 并导入 GBrain。</MiniAlert>
-                <button className="tbtn" onClick={doUpload} disabled={saving}>{saving ? "上传导入中..." : "上传并导入"}</button>
-              </div>
-            )}
-          </div>
-          <div className="card">
-            <div className="ct">RESULT / HISTORY</div>
+          </Card>
+          <Card title="入库结果" desc="自动识别的结果和 Markdown 预览">
             {uploadResult ? (
-              <div style={{ display: "grid", gap: 8 }}>
-                <MiniAlert kind={uploadResult.import_status === "ok" ? "ok" : "warn"}>保存路径：{uploadResult.saved_path}<br />导入状态：{uploadResult.import_status}</MiniAlert>
+              <div className="brx-result">
+                <MiniAlert kind={uploadResult.import_status === "ok" ? "ok" : "warn"}>保存到 {uploadResult.saved_path}，导入状态 {uploadResult.import_status}</MiniAlert>
                 {uploadResult.analysis && (
-                  <div className="card" style={{ padding: 10, background: "rgba(255,255,255,.025)" }}>
-                    <div style={{ color: "var(--t)", fontSize: 12, marginBottom: 6 }}>{uploadResult.analysis.title}</div>
-                    <div style={{ color: "var(--t2)", fontSize: 10, lineHeight: 1.7 }}>
-                      目录：{uploadResult.analysis.directory} · 类型：{uploadResult.analysis.content_type} · 来源：{uploadResult.analysis.source} · 置信度：{Math.round((uploadResult.analysis.confidence || 0) * 100)}%
-                    </div>
-                    <div style={{ marginTop: 6, display: "flex", gap: 5, flexWrap: "wrap" }}>{uploadResult.analysis.tags?.map((tag) => <span key={tag} className="tag tg">{tag}</span>)}</div>
-                    <div style={{ color: "var(--t2)", fontSize: 11, lineHeight: 1.7, marginTop: 8 }}>{uploadResult.analysis.summary}</div>
+                  <div className="brx-analysis">
+                    <div className="brx-analysis-title">{uploadResult.analysis.title}</div>
+                    <div className="brx-dim">目录 {uploadResult.analysis.directory} · 类型 {uploadResult.analysis.content_type} · 来源 {uploadResult.analysis.source} · 置信度 {Math.round((uploadResult.analysis.confidence || 0) * 100)}%</div>
+                    <div className="brx-tags">{uploadResult.analysis.tags?.map((tag) => <Pill key={tag} tone="brand">{tag}</Pill>)}</div>
+                    <div className="brx-summary">{uploadResult.analysis.summary}</div>
                   </div>
                 )}
-                {uploadResult.warnings.length > 0 && <MiniAlert kind="warn">{uploadResult.warnings.join("\n")}</MiniAlert>}
-                <pre style={{ whiteSpace: "pre-wrap", color: "var(--t2)", fontSize: 11, lineHeight: 1.7, maxHeight: 360, overflow: "auto" }}>{uploadResult.markdown_preview}</pre>
+                {(uploadResult.warnings?.length ?? 0) > 0 && <MiniAlert kind="warn">{uploadResult.warnings!.join("；")}</MiniAlert>}
+                {uploadResult.markdown_preview && <pre className="brx-preview">{uploadResult.markdown_preview}</pre>}
               </div>
-            ) : <div style={{ color: "var(--t3)", fontSize: 11 }}>入库后这里显示自动识别结果和 Markdown 预览。</div>}
-            <div style={{ marginTop: 12, display: "grid", gap: 5 }}>
-              {uploadHistory.slice(0, 8).map((u) => <button key={u.id} className="tbtn" onClick={() => openFile(u.saved_path)} style={{ textAlign: "left" }}>{u.saved_path} <span style={{ color: "var(--t3)" }}>· {fmtBytes(u.size)} · {u.import_status}</span></button>)}
-            </div>
-          </div>
+            ) : <EmptyState compact icon="file" title="还没有入库记录" desc="左边加一条知识，结果会显示在这里。" />}
+            {uploadHistory.length > 0 && (
+              <div className="brx-history">
+                <div className="brx-sub-hd">最近入库</div>
+                {uploadHistory.slice(0, 8).map((u) => (
+                  <button key={u.id} className="brx-history-item" onClick={() => openFile(u.saved_path)}>
+                    <span className="brx-history-path">{u.saved_path}</span>
+                    <span className="brx-dim dsx-num">{fmtBytes(u.size)}</span>
+                    <Pill tone={u.import_status === "ok" ? "good" : "warn"}>{u.import_status}</Pill>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Card>
         </div>
       )}
 
-      {tab === "overview" && (
-        <div>
-          <div className="g4" style={{ marginBottom: 10 }}>
-            <Stat label="Pages" value={stats?.pages ?? "-"} tone="var(--acc)" />
-            <Stat label="Chunks" value={stats?.chunks ?? "-"} />
-            <Stat label="Embedded" value={stats?.embedded ?? "-"} tone={(stats?.embedded ?? 0) > 0 ? "var(--acc)" : "var(--amber)"} />
-            <Stat label="Files" value={files.length} />
-          </div>
-          <div className="g2">
-            <div className="card"><div className="ct">SYSTEM</div><table className="tbl"><tbody>
-              <tr><td>Brain Root</td><td>{overview?.brain_root || "（未就绪）"}</td></tr>
-              <tr><td>GBrain</td><td>{overview?.gbrain_bin || "（未就绪）"}</td></tr>
-              <tr><td>Search Mode</td><td>{overview?.search_mode ?? "-"}</td></tr>
-              <tr><td>Doctor</td><td>{overview?.doctor_status ?? "-"}</td></tr>
-              <tr><td>Git Dirty</td><td>{overview?.git_dirty ? <span className="cell-warn">有未提交改动</span> : <span className="cell-good">干净</span>}</td></tr>
-            </tbody></table></div>
-            <div className="card"><div className="ct">BY TYPE</div>{Object.entries(stats?.by_type ?? {}).length ? <table className="tbl"><tbody>{Object.entries(stats?.by_type ?? {}).map(([k, v]) => <tr key={k}><td>{k}</td><td>{v}</td></tr>)}</tbody></table> : <div style={{ color: "var(--t3)", fontSize: 11 }}>暂无类型统计</div>}</div>
-          </div>
-        </div>
-      )}
 
       {tab === "search" && (
-        <div>
-          <div className="card" style={{ marginBottom: 10 }}><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <input className="inp" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && doSearch()} placeholder="搜索运营知识、ASIN 笔记、广告策略..." style={{ flex: 1, minWidth: 220 }} />
-            <SheetSelect className="inp" value={mode} onChange={(v) => setMode(v as "search" | "query")} style={{ width: 120 }} title="检索模式"
-              options={[{ value: "search", label: "search" }, { value: "query", label: "query" }]} />
-            <button className="tbtn" onClick={doSearch} disabled={loading}>{loading ? "搜索中..." : "搜索"}</button>
-          </div></div>
-          <div style={{ display: "grid", gap: 10 }}>
+        <div className="dsx-stack">
+          <section className="dsx-card brx-searchbar">
+            <span className="dsx-search brx-q">
+              <Icon name="search" size={16} />
+              <input className="dsx-input" value={query} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => e.key === "Enter" && doSearch()} placeholder="搜运营知识、ASIN 笔记、广告策略…" />
+            </span>
+            <Segmented<string> value={mode} onChange={(v) => setMode(v as "search" | "query")} options={[
+              { value: "search", label: "关键词检索" }, { value: "query", label: "语义问答" },
+            ]} />
+            <Button kind="primary" onClick={doSearch} disabled={loading}>{loading ? "搜索中…" : "搜索"}</Button>
+          </section>
+          <div className="brx-hits">
             {results.map((r, i) => <ResultCard key={`${r.slug}-${i}`} item={r} onOpen={openSlug} />)}
-            {!results.length && rawResult && <pre className="card" style={{ whiteSpace: "pre-wrap", color: "var(--t2)", fontSize: 11, lineHeight: 1.7 }}>{rawResult}</pre>}
-            {!results.length && !rawResult && <div className="card" style={{ color: "var(--t3)", fontSize: 11 }}>输入关键词后开始搜索。</div>}
+            {!results.length && rawResult && <Card><pre className="brx-preview">{rawResult}</pre></Card>}
+            {!results.length && !rawResult && (
+              <Card><EmptyState icon="brain" title="想查什么？" desc="关键词检索按字面匹配知识卡；语义问答会理解你的问题，再从知识卡里找答案和出处。" /></Card>
+            )}
           </div>
         </div>
       )}
 
       {tab === "pages" && (
-        <div className="g2" style={{ alignItems: "start" }}>
-          <div className="card" style={{ maxHeight: 620, overflow: "auto" }}>
+        <div className="brx-pages">
+          <section className="dsx-card brx-files">
             {(() => {
               const grouped: Record<string, typeof files> = {};
               files.forEach((f) => { (grouped[f.category] ??= []).push(f); });
@@ -859,84 +602,95 @@ export default function Brain() {
               const allCollapsed = cats.length > 0 && cats.every((c) => collapsedCats[c]);
               return (
                 <>
-                  <div className="ct" style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
-                    <span>FILES ({files.length})</span>
+                  <div className="brx-files-hd">
+                    <span className="brx-files-title">知识卡 <span className="dsx-num brx-dim">{files.length}</span></span>
                     {cats.length > 1 && (
-                      <button className="tbtn" style={{ fontSize: 9, padding: "2px 6px" }}
-                        onClick={() => {
-                          const next: Record<string, boolean> = {};
-                          if (!allCollapsed) cats.forEach((c) => { next[c] = true; });
-                          setCollapsedCats(next);
-                        }}>
-                        {allCollapsed ? "全部展开" : "全部收起"}
-                      </button>
+                      <Button size="sm" kind="ghost" onClick={() => {
+                        const next: Record<string, boolean> = {};
+                        if (!allCollapsed) cats.forEach((c) => { next[c] = true; });
+                        setCollapsedCats(next);
+                      }}>{allCollapsed ? "全部展开" : "全部收起"}</Button>
                     )}
                   </div>
-                  <input className="inp" placeholder="筛选..." id="brain-filter" style={{ marginBottom: 8 }} onChange={(e) => { (e.target as any)._v = e.target.value; e.target.closest('.card')?.querySelectorAll('[data-file]').forEach((el: any) => { el.style.display = el.dataset.file.includes(e.target.value) ? '' : 'none'; }); }} />
+                  <span className="dsx-search brx-filter">
+                    <Icon name="search" size={14} />
+                    <input className="dsx-input" placeholder="筛选文件名" id="brain-filter" onChange={(e) => { e.target.closest('.brx-files')?.querySelectorAll('[data-file]').forEach((el: any) => { el.style.display = el.dataset.file.includes(e.target.value) ? '' : 'none'; }); }} />
+                  </span>
+                  <div className="brx-tree">
                   {cats.map((cat) => {
                     const items = grouped[cat];
                     const collapsed = !!collapsedCats[cat];
                     return (
-                <div key={cat} style={{ marginBottom: 10 }}>
-                  <div
-                    onClick={() => setCollapsedCats((m) => ({ ...m, [cat]: !m[cat] }))}
-                    style={{ fontSize: 9, color: "var(--t3)", letterSpacing: ".08em", textTransform: "uppercase", marginBottom: 4, paddingBottom: 3, borderBottom: "1px solid var(--b)", cursor: "pointer", display: "flex", alignItems: "center", gap: 5, userSelect: "none" }}>
-                    <span style={{ display: "inline-block", transition: "transform .12s", transform: collapsed ? "rotate(-90deg)" : "none", fontSize: 8 }}>▼</span>
-                    <span style={{ flex: 1 }}>{cat} ({items.length})</span>
-                  </div>
-                  {!collapsed && (
-                  <div style={{ display: "grid", gap: 3 }}>
-                    {items.map((f) => (
-                      <div key={f.path} data-file={f.path + " " + f.name} style={{ display: "flex", alignItems: "center", gap: 4 }}>
-                        <button className="tbtn" onClick={() => openFile(f.path)} style={{ flex: 1, textAlign: "left", color: f.path === (selectedFile?.path) ? "var(--acc)" : "var(--t2)", padding: "4px 8px", overflow: "hidden" }}>
-                          <div style={{ fontSize: 10, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{f.name}</div>
-                          {f.summary && <div style={{ fontSize: 9, color: "var(--t3)", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>{f.summary}</div>}
+                      <div key={cat} className="brx-cat">
+                        <button className="brx-cat-hd" onClick={() => setCollapsedCats((m) => ({ ...m, [cat]: !m[cat] }))} aria-expanded={!collapsed}>
+                          <Icon name={collapsed ? "chev-down" : "chev-up"} size={13} />
+                          <span>{cat}</span>
+                          <span className="dsx-num brx-dim">{items.length}</span>
                         </button>
-                        <button className="tbtn" onClick={async () => { if (!await confirm({ title: "删除文件", message: `确定删除 ${f.path}？\n此操作不可恢复。`, confirmText: "删除", danger: true })) return; try { await brainFileDelete(f.path); await loadFiles(); setFlash("已删除"); if (selectedFile?.path === f.path) { setContent(""); setSelectedPath(""); } } catch (e: any) { setErr(e?.response?.data?.detail ?? "删除失败"); } }} style={{ color: "var(--red)", padding: "4px 6px", fontSize: 9, flexShrink: 0 }}>✕</button>
+                        {!collapsed && (
+                          // minmax(0,1fr)：默认的 auto 轨道会按行的 max-content 定宽，文件名都是 nowrap，
+                          // 手机端会把卡片撑破、文件名被挤出屏幕。
+                          <div className="brx-cat-items">
+                            {items.map((f) => (
+                              <div key={f.path} data-file={f.path + " " + f.name} className={"brx-file" + (f.path === selectedFile?.path ? " on" : "")}>
+                                <button className="brx-file-main" onClick={() => openFile(f.path)}>
+                                  <span className="brx-file-name">{f.name}</span>
+                                  {f.summary && <span className="brx-file-sum">{f.summary}</span>}
+                                </button>
+                                <button className="ac-icon brx-file-del" title="删除" aria-label={`删除 ${f.name}`} onClick={async () => { if (!await confirm({ title: "删除文件", message: `确定删除 ${f.path}？\n此操作不可恢复。`, confirmText: "删除", danger: true })) return; try { await brainFileDelete(f.path); await loadFiles(); setFlash("已删除"); if (selectedFile?.path === f.path) { setContent(""); setSelectedPath(""); } } catch (e: any) { setErr(errText(e, "删除失败")); } }}>
+                                  <Icon name="close" size={13} />
+                                </button>
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    ))}
-                  </div>
-                  )}
-                </div>
                     );
                   })}
+                  </div>
                 </>
               );
             })()}
-          </div>
-          <div className="card" style={{ padding: 0, overflow: "hidden" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "8px 10px", borderBottom: "1px solid var(--b)", flexWrap: "wrap" }}>
-              <span style={{ color: "var(--t)", fontSize: 11, flex: 1, minWidth: 180 }}>{selectedFile?.path ?? (selectedPath || "未选择文件")}</span>
-              <button className="tbtn" onClick={() => save(false)} disabled={saving}>{saving ? "保存中..." : "保存"}</button>
-              <button className="tbtn" onClick={() => save(true)} disabled={saving}>{saving ? "导入中..." : "保存并导入"}</button>
+          </section>
+          <section className="dsx-card brx-editor">
+            <div className="brx-editor-hd">
+              <span className="brx-editor-path">{selectedFile?.path ?? (selectedPath || "没有选中知识卡")}</span>
+              <Button onClick={() => save(false)} disabled={saving}>{saving ? "保存中…" : "保存"}</Button>
+              <Button kind="primary" onClick={() => save(true)} disabled={saving}>{saving ? "导入中…" : "保存并导入"}</Button>
             </div>
-            <textarea className="inp" value={content} onChange={(e) => setContent(e.target.value)} placeholder="# Markdown 内容" style={{ minHeight: 360, border: "none", borderRadius: 0, resize: "vertical", fontSize: 12, lineHeight: 1.65 }} />
-            <div style={{ borderTop: "1px solid var(--b)", padding: 10 }}><div className="ct">PREVIEW</div><pre style={{ whiteSpace: "pre-wrap", color: "var(--t2)", fontSize: 11, lineHeight: 1.7, maxHeight: 240, overflow: "auto" }}>{content || "暂无内容"}</pre></div>
-          </div>
+            <textarea className="brx-md" value={content} onChange={(e) => setContent(e.target.value)} placeholder="# 在左边选一张知识卡，或者直接写 Markdown" />
+            <div className="brx-prev">
+              <div className="brx-sub-hd">预览</div>
+              {/* 预览要渲染出来：原样再显示一遍 Markdown 源码，和上面的编辑框一模一样，等于没有预览。
+                  开头的 --- frontmatter 是给入库用的元数据，预览里不显示。 */}
+              {content.trim()
+                ? <div className="brx-preview brx-preview-md">
+                    <BrainMarkdown>{content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "")}</BrainMarkdown>
+                  </div>
+                : <div className="brx-preview">暂无内容</div>}
+            </div>
+          </section>
         </div>
       )}
 
-      {tab === "templates" && <div className="g3">{TEMPLATES.map((tpl) => <div key={tpl.key} className="card"><div style={{ fontSize: 13, color: "var(--t)", marginBottom: 8 }}>{tpl.label}</div><div style={{ color: "var(--t3)", fontSize: 10, lineHeight: 1.6, marginBottom: 10 }}>{tpl.path}</div><button className="tbtn" onClick={() => createTemplate(tpl)}>使用模板</button></div>)}</div>}
+      {tab === "templates" && <div className="g3">{TEMPLATES.map((tpl) => <div key={tpl.key} className="card"><div style={{ fontSize: "var(--fs-13)", color: "var(--t)", marginBottom: 8 }}>{tpl.label}</div><div style={{ color: "var(--t3)", fontSize: "var(--fs-10)", lineHeight: 1.6, marginBottom: 10 }}>{tpl.path}</div><button className="tbtn" onClick={() => createTemplate(tpl)}>使用模板</button></div>)}</div>}
 
       {tab === "settings" && (
         <div className="g2">
-          <div className="card"><div className="ct">PATHS</div><table className="tbl"><tbody>
-            <tr><td>Brain Root</td><td>{overview?.brain_root}</td></tr>
-            <tr><td>GBrain Bin</td><td>{overview?.gbrain_bin}</td></tr>
-            <tr><td>Embedding</td><td>
-              {embedOn
-                ? <span className="cell-good">已配置{overview?.embed_provider ? `（${overview.embed_provider}）` : ""}</span>
-                : <><span className="cell-warn">未配置（关键词检索）</span>
-                    <a href="/hub-settings" style={{ marginLeft: 8, color: "var(--acc)", fontSize: 11 }}>去配置 →</a></>}
-            </td></tr>
-            <tr><td>Hermes Chat</td><td>{chatStatus?.configured ? <span className="cell-good">已接入</span> : <span className="cell-warn">不可用</span>}</td></tr>
-            <tr><td>Chat Engine</td><td>{chatStatus?.model || "Hermes Agent"}</td></tr>
-            <tr><td>Hermes Bin</td><td>{chatStatus?.hermes_bin || "-"}</td></tr>
+          <div className="card"><div className="ct">知识引擎</div><table className="dsx-table"><tbody>
+            <tr><td>前门</td><td>{chatStatus?.provider === "ivyea-agent"
+              ? <span className="cell-good">IvyeaAgent 内置知识库</span>
+              : <span className="cell-warn">回退：{chatStatus?.provider || "未就绪"}</span>}</td></tr>
+            <tr><td>对话 / 检索模型</td><td>{chatStatus?.model || "-"}</td></tr>
+            <tr><td>知识卡片</td><td>{files.length} 张</td></tr>
+            <tr><td>状态</td><td>{chatStatus?.configured ? <span className="cell-good">已接入</span> : <span className="cell-warn">不可用</span>}</td></tr>
           </tbody></table></div>
-          <div className="card"><div className="ct">ACTIONS</div><div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-            <button className="tbtn" onClick={runDoctor} disabled={loading}>运行 Doctor</button>
-            <button className="tbtn" onClick={async () => { setLoading(true); try { const r = await brainImport(); setFlash(r.raw || "导入完成"); await loadOverview(); } catch (e: any) { setErr(e?.response?.data?.detail ?? e.message); } finally { setLoading(false); } }} disabled={loading}>重新导入知识库目录</button>
-          </div></div>
+          <div className="card"><div className="ct">治理与迁移</div>
+            <div style={{ color: "var(--t3)", fontSize: "var(--fs-11)", lineHeight: 1.8, marginBottom: 10 }}>
+              知识卡的审核、覆盖、时效与冲突治理请到「治理中心」。旧 <code>~/brain</code> 内容可在右下角 IvyeaAgent 面板一键迁移进统一知识库。
+            </div>
+            <button className="tbtn" onClick={() => setTab("governance")}>前往治理中心</button>
+          </div>
         </div>
       )}
 

@@ -1,17 +1,21 @@
+import Icon from "./Icon";
+import { keepInView } from "../lib/keepInView";
 import { useEffect, useRef, useState } from "react";
-import { DATA_SOURCES, dataSourceMeta, type DataSourceId } from "../lib/dataSource";
+import { useDataSources, dataSourceMeta, type DataSourceId, type DataSourceSurface } from "../lib/dataSource";
 
 // Shared market-data source dropdown for 首页 / 市场调研 / 打法推荐.
-// Reuses the existing `market-mkt-*` topbar dropdown styles. Only Sorftime is
-// wired today; the others render a 「即将支持」 badge (see lib/dataSource).
+// Availability is evaluated per surface so a source can never appear active on
+// a page whose backend would silently use a different provider.
 export default function DataSourcePicker({
   value,
   onChange,
   disabled,
+  surface = "market",
 }: {
   value: DataSourceId;
   onChange: (id: DataSourceId) => void;
   disabled?: boolean;
+  surface?: DataSourceSurface;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -21,39 +25,40 @@ export default function DataSourcePicker({
     const h = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const k = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
     document.addEventListener("mousedown", h);
-    return () => document.removeEventListener("mousedown", h);
+    document.addEventListener("keydown", k);
+    return () => { document.removeEventListener("mousedown", h); document.removeEventListener("keydown", k); };
   }, [open]);
 
-  const cur = dataSourceMeta(value);
+  const sources = useDataSources();
+  const cur = dataSourceMeta(value, surface);
 
   return (
-    <div className="market-mkt-wrap" ref={ref}>
-      <button
-        className="market-mkt-btn"
-        disabled={disabled}
-        onClick={() => setOpen((o) => !o)}
-        title="选择数据源"
-      >
-        <span className="market-mkt-code">数据源：{cur.name}</span>
-        <span className="market-mkt-arrow">{open ? "▴" : "▾"}</span>
+    <div className="dsx-pop-wrap" ref={ref}>
+      <button type="button" className={"dsx-picker" + (open ? " open" : "")} disabled={disabled}
+              onClick={() => setOpen((o) => !o)} title="选择数据源">
+        <Icon name="report" size={15} />
+        <span className="dsx-picker-label"><span className="dsx-picker-cap">数据源</span>{cur.name}</span>
+        <Icon name="chev-down" size={14} className="dsx-picker-chev" />
       </button>
       {open && (
-        <div className="market-mkt-dropdown">
-          {DATA_SOURCES.map((s) => (
-            <button
-              key={s.id}
-              className={"market-mkt-option" + (value === s.id ? " active" : "")}
-              onClick={() => { onChange(s.id); setOpen(false); }}
-            >
-              <span className="market-mkt-option-name">{s.name}</span>
-              {!s.ready && (
-                <span style={{ marginLeft: "auto", fontSize: 10, color: "var(--amber, #fbbf24)" }}>
-                  {s.note}
+        <div ref={keepInView} className="dsx-pop dsx-menu" role="listbox">
+          {sources.map((source) => {
+            const s = dataSourceMeta(source.id, surface);
+            return (
+              <button key={s.id} role="option" aria-selected={value === s.id}
+                      className={"dsx-menu-item" + (value === s.id ? " on" : "")}
+                      disabled={!s.ready}
+                      onClick={() => { onChange(s.id); setOpen(false); }}>
+                <span className="dsx-menu-text">
+                  {s.name}
+                  {!s.ready && <small>{s.note || "当前页面暂不支持"}</small>}
                 </span>
-              )}
-            </button>
-          ))}
+                {value === s.id && <Icon name="step-ok" size={14} />}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>

@@ -1,0 +1,95 @@
+"""Listing 工作台的 AI 入口：统一文本降级链 + 统一视觉链。
+
+规则（整改后）：任何文本生成走 run_text_chain（IvyeaAgent 恒为第一位，其余按
+text_ai_providers 配置逐级降级），任何看图任务走 stream_vision 统一视觉链。Apimart 只允许出现在生图
+提交里 —— 它的 /messages 端点对文本/视觉一律 403，历史上把复核与文案兜底接到
+它上面造成了"复核永远失败"的系统性故障，禁止回退到那种写法。
+"""
+from __future__ import annotations
+
+import logging
+
+from fastapi import HTTPException
+
+logger = logging.getLogger("ivyea.routers.listing.ai")
+
+
+def text_chain_label() -> str:
+    """进度条里写「谁在写」。只有主脑一个出口，不再有一串降级顺序。"""
+    return "AI 主脑"
+
+
+async def _call_ai(prompt: str, web_search: bool = True) -> str:
+    """Listing 的文案生成：纯文本、禁工具，走 IvyeaAgent 主脑。"""
+    from app.services import ai_synthesis_service
+
+    task_prompt = (
+        "你正在作为 Listing 生成板块的纯文本生成引擎。"
+        "禁止执行命令、禁止读写文件、禁止修改系统、禁止调用工具；只根据提示词内容返回最终文本。\n\n"
+        + prompt
+    )
+    if not web_search:
+        task_prompt = "不要联网搜索，不要调用工具，只基于下面提供的信息回答。\n\n" + task_prompt
+    task_prompt = (
+        f"{task_prompt}\n\n"
+        "输出要求：直接输出最终内容，不要解释调用过程，不要添加 Markdown 代码块。"
+    )
+
+    try:
+        _provider, text = await ai_synthesis_service.run_text_chain(task_prompt)
+        return text
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+def has_vision() -> bool:
+    from app.services import ai_synthesis_service
+    return ai_synthesis_service.has_vision_capability()
+
+
+def vision_tier() -> int:
+    """当前生效档位：1 主脑直读 / 2 第三方视觉旁路 / 3 本地 CV 量化 / 0 无。
+
+    Listing 用它决定哪些分析做得了：T1/T2 是真的"看见了画面"；T3 只有度量读数
+    （尺寸/白底/占比/配色/OCR 文字），语义类分析（版式逆向、审美判断）在 T3 下
+    **必须跳过并明说**，不能拿读数硬编一个假结果出来。
+    """
+    from app.services import ai_synthesis_service
+    return ai_synthesis_service.vision_tier()
+
+
+def vision_tier_label() -> str:
+    from app.services import ai_synthesis_service
+    return ai_synthesis_service.vision_tier_label()
+
+
+def has_semantic_vision() -> bool:
+    """能不能真正"看懂画面"（而不只是量出读数）。T1/T2 为真，T3/无 为假。"""
+    return vision_tier() in (1, 2)
+
+
+async def _collect_vision(prompt: str, images_b64: list[str]) -> str:
+    """看图，收集文字结果。"""
+    from app.services import ai_synthesis_service
+    parts: list[str] = []
+    async for prov, chunk in ai_synthesis_service.stream_vision(prompt, images_b64):
+        if prov != "error":
+            parts.append(chunk)
+    return "".join(parts).strip()
+
+
+def _load_skill_knowledge() -> str:
+    """Load relevant skill knowledge for analysis prompts."""
+    from app.services.skill_repo import get_skill
+    parts = []
+    try:
+        creative = get_skill("amazon/amazon-listing-creative")
+        parts.append(f"[LISTING CREATIVE STRATEGY]\n{creative.content_body[:3000]}")
+    except Exception:
+        logger.debug("get_skill 失败（旁路，已忽略）", exc_info=True)
+    try:
+        audit = get_skill("amazon/amazon-asin-cosmo-rufus-audit")
+        parts.append(f"[ASIN AUDIT METHODOLOGY]\n{audit.content_body[:2000]}")
+    except Exception:
+        logger.debug("get_skill 失败（旁路，已忽略）", exc_info=True)
+    return "\n\n".join(parts)

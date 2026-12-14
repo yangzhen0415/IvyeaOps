@@ -1,94 +1,35 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { MetaItem, PageHeader, Switch } from "../../components/ds";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
+import { Link, useLocation } from "react-router-dom";
 import SheetSelect from "../../components/SheetSelect";
 import {
   getSettings, patchSettings, getHealth, changePassword,
-  testSetting, autodetectSettings,
-  type HubSettings, type HealthResp, type TestResult,
+  autodetectSettings, selfCheckSettings,
+  type HubSettings, type HealthResp, type SelfCheckResp,
 } from "../../api/settings";
 import { installAgentStreamUrl } from "../../api/setup";
-import { lockBodyScroll } from "../../lib/scrollLock";
-
-type SaveStatus = "idle" | "saving" | "ok" | "error";
-
-// ── Tiny UI building blocks ───────────────────────────────────────────────────
-
-function Dot({ ok, loading }: { ok?: boolean; loading?: boolean }) {
-  if (loading) return <span className="hs-dot hs-dot-loading">…</span>;
-  return <span className={"hs-dot " + (ok ? "hs-dot-ok" : "hs-dot-err")}>{ok ? "✓" : "✗"}</span>;
-}
-
-function Section({
-  title, desc, children, keys, vals, onSave, dataTour,
-}: {
-  title: React.ReactNode; desc?: React.ReactNode; children: React.ReactNode;
-  keys: (keyof HubSettings)[]; vals: Partial<HubSettings>;
-  onSave: (keys: (keyof HubSettings)[], vals: Partial<HubSettings>) => Promise<void>;
-  dataTour?: string;
-}) {
-  const [status, setStatus] = useState<SaveStatus>("idle");
-  const save = async () => {
-    setStatus("saving");
-    try { await onSave(keys, vals); setStatus("ok"); setTimeout(() => setStatus("idle"), 2200); }
-    catch { setStatus("error"); setTimeout(() => setStatus("idle"), 3000); }
-  };
-  return (
-    <div className="hs-section" data-tour={dataTour}>
-      <div className="hs-section-hd">
-        <div>
-          <div className="hs-section-title">{title}</div>
-          {desc && <div className="hs-section-desc">{desc}</div>}
-        </div>
-        <button className={"hs-save-btn" + (status !== "idle" ? " hs-save-" + status : "")}
-          onClick={save} disabled={status === "saving"}>
-          {status === "saving" ? "保存中…" : status === "ok" ? "✓ 已保存" : status === "error" ? "× 失败" : "保存"}
-        </button>
-      </div>
-      <div className="hs-fields">{children}</div>
-    </div>
-  );
-}
-
-function Field({ label, hint, children }: { label: React.ReactNode; hint?: React.ReactNode; children: React.ReactNode }) {
-  return (
-    <div className="hs-field">
-      <label className="hs-label">{label}</label>
-      {hint && <div className="hs-hint">{hint}</div>}
-      {children}
-    </div>
-  );
-}
-
-function Tag({ kind, children }: { kind: "req" | "opt" | "rec"; children: React.ReactNode }) {
-  return <span className={`hs-tag hs-tag-${kind}`}>{children}</span>;
-}
-
-function TestButton({ settingKey, value, label = "测试" }: {
-  settingKey: keyof HubSettings;
-  value: string | undefined;
-  label?: string;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState<TestResult | null>(null);
-  const run = async () => {
-    setBusy(true); setResult(null);
-    try { setResult(await testSetting(settingKey, value)); }
-    catch (e: any) { setResult({ ok: false, detail: e?.response?.data?.detail || e?.message || "请求失败" }); }
-    finally { setBusy(false); setTimeout(() => setResult(null), 12000); }
-  };
-  return (
-    <div className="hs-test-row">
-      <button className="hs-test-btn" onClick={run} disabled={busy} type="button">
-        {busy ? "测试中…" : `🔌 ${label}`}
-      </button>
-      {result && (
-        <span className={"hs-test-result " + (result.ok ? "ok" : "err")}>
-          {result.ok ? "✓" : "✗"} {result.detail}
-        </span>
-      )}
-    </div>
-  );
-}
+import {
+  listMcpTokens, issueMcpToken, revokeMcpToken, getMcpClientConfig,
+  type McpToken, type IssuedToken,
+} from "../../api/mcp";
+import {
+  getNotifyConfig, testNotify, getBudget,
+  type NotifyConfig, type BudgetStatus,
+} from "../../api/notify";
+import {
+  FONT_OPTIONS, ZOOM_OPTIONS, WEIGHT_OPTIONS,
+  getFontId, getZoom, getWeight, applyFont, applyZoom, applyWeight,
+} from "../../lib/appearance";
+import { useAuth } from "../../App";
+import { errText } from "../../lib/errText";
+import {
+  Dot, Field, LLMModelBlock, ModelNameInput, SecretInput, Section, Tag, TestButton, TxtInput,
+  type SaveStatus,
+} from "./settings/fields";
+import Fold, { FoldGroup } from "./settings/Fold";
+import SearchSection from "./settings/SearchSection";
+import ConnectionCenter from "./settings/ConnectionCenter";
+const UsersPanel = lazy(() => import("./Users"));
 
 function AutodetectPanel({ onApply }: {
   onApply: (suggestions: Partial<Record<keyof HubSettings, string>>) => void;
@@ -106,7 +47,7 @@ function AutodetectPanel({ onApply }: {
       setSuggestions(r.suggestions);
       setSelected(new Set(Object.keys(r.suggestions)));
       setOpen(true);
-    } catch (e: any) { setErr(e?.response?.data?.detail || e?.message || "检测失败"); }
+    } catch (e: any) { setErr(errText(e, "检测失败")); }
     finally { setLoading(false); }
   };
 
@@ -129,7 +70,7 @@ function AutodetectPanel({ onApply }: {
   return (
     <div className="hs-autodetect">
       <button className="hs-autodetect-btn" onClick={scan} disabled={loading} type="button">
-        {loading ? "扫描中…" : "🔍 自动检测路径"}
+        {loading ? "扫描中…" : "自动检测路径"}
       </button>
       {err && <div className="hs-autodetect-err">{err}</div>}
       {open && (
@@ -171,247 +112,21 @@ function AutodetectPanel({ onApply }: {
   );
 }
 
-function TxtInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
-  return <input className="hs-input" type="text" value={value} onChange={e => onChange(e.target.value)}
-    placeholder={placeholder} spellCheck={false} autoComplete="off" />;
-}
-
-function AreaInput({ value, onChange, placeholder, rows = 4 }: { value: string; onChange: (v: string) => void; placeholder?: string; rows?: number }) {
-  return <textarea className="hs-input" value={value} onChange={e => onChange(e.target.value)}
-    placeholder={placeholder} spellCheck={false} rows={rows} style={{ resize: "vertical", fontFamily: "var(--font)", lineHeight: 1.5 }} />;
-}
-
-function NumInput({ value, onChange, min, max, unit }: { value: number; onChange: (v: number) => void; min?: number; max?: number; unit?: string }) {
-  return (
-    <div className="hs-num-wrap">
-      <input className="hs-input hs-input-num" type="number" value={value} min={min} max={max}
-        onChange={e => onChange(Number(e.target.value))} />
-      {unit && <span className="hs-unit">{unit}</span>}
-    </div>
-  );
-}
-
-function SecretInput({ value, onChange, placeholder }: { value: string; onChange: (v: string) => void; placeholder?: string }) {
-  const [show, setShow] = useState(false);
-  return (
-    <div className="hs-secret-row">
-      <input className="hs-input" type={show ? "text" : "password"} value={value}
-        onChange={e => onChange(e.target.value)} placeholder={placeholder || "未配置"}
-        spellCheck={false} autoComplete="new-password" />
-      <button className="hs-eye" onClick={() => setShow(s => !s)} title={show ? "隐藏" : "显示"}>
-        {show ? "●" : "○"}
-      </button>
-    </div>
-  );
-}
-
-// ── LLM model block ───────────────────────────────────────────────────────────
-
-type ProviderDef = { id: string; label: string; defaultModel: string; envVar: string; hint?: string; examples?: string };
-
-const PROVIDERS: ProviderDef[] = [
-  { id: "deepseek",   label: "DeepSeek",   defaultModel: "deepseek-chat",                      envVar: "DEEPSEEK_API_KEY",            hint: "国内可直连，性价比高", examples: "deepseek-chat / deepseek-reasoner" },
-  { id: "xiaomi",     label: "MiMo",        defaultModel: "mimo-v2.5-pro",                      envVar: "XIAOMI_API_KEY",              hint: "小米大模型，国内可用" },
-  { id: "anthropic",  label: "Anthropic",  defaultModel: "claude-sonnet-4-6",                  envVar: "ANTHROPIC_API_KEY",           hint: "Claude 系列" },
-  { id: "openai",     label: "OpenAI",     defaultModel: "gpt-4o",                             envVar: "OPENAI_API_KEY" },
-  { id: "openrouter", label: "OpenRouter", defaultModel: "anthropic/claude-sonnet-4-6",        envVar: "OPENROUTER_API_KEY",          hint: "聚合多家，一个 key 换模型" },
-  { id: "google",     label: "Google",     defaultModel: "gemini-2.0-flash",                   envVar: "GOOGLE_GENERATIVE_AI_API_KEY" },
-  { id: "kimi",       label: "Kimi",       defaultModel: "kimi-k2.5",                          envVar: "KIMI_API_KEY",                hint: "国内可用" },
-  { id: "groq",       label: "Groq",       defaultModel: "llama-3.3-70b-versatile",            envVar: "GROQ_API_KEY",                hint: "超快推理速度" },
-  { id: "together",   label: "Together",   defaultModel: "meta-llama/Llama-3.3-70B-Instruct-Turbo", envVar: "TOGETHER_API_KEY" },
-  { id: "custom",     label: "自定义",     defaultModel: "",                                   envVar: "",                            hint: "OpenAI 兼容接口" },
-];
-
-function ProviderPicker({
-  value,
-  onChange,
-}: {
-  value: string;
-  onChange: (id: string, defaultModel: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [hovered, setHovered] = useState<string | null>(null);
-  const selected = PROVIDERS.find(p => p.id === value);
-
-  // Lock body scroll while the modal is open.
-  useEffect(() => {
-    if (!open) return;
-    const releaseScroll = lockBodyScroll();
-    const onEsc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("keydown", onEsc);
-    return () => {
-      releaseScroll();
-      document.removeEventListener("keydown", onEsc);
-    };
-  }, [open]);
-
-  return (
-    <>
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        style={{
-          width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between",
-          padding: "8px 12px", borderRadius: 6,
-          border: open ? "1px solid var(--acc)" : "1px solid var(--b)",
-          background: "var(--bg2)",
-          color: selected ? "var(--t)" : "var(--t3)",
-          fontSize: 12.5, fontFamily: "var(--font)", cursor: "pointer",
-          outline: "none", transition: "border .12s",
-        }}
-      >
-        <span style={{ display: "flex", alignItems: "center", gap: 8, minWidth: 0 }}>
-          <span style={{ fontWeight: selected ? 500 : 400 }}>
-            {selected ? selected.label : "选择 Provider"}
-          </span>
-          {selected?.hint && (
-            <span style={{ color: "var(--t3)", fontSize: 11, whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
-              {selected.hint}
-            </span>
-          )}
-        </span>
-        <span style={{ color: "var(--t3)", fontSize: 9, marginLeft: 8, flexShrink: 0 }}>▼</span>
-      </button>
-
-      {/* centered modal — overlay + dialog */}
-      {open && (
-        <div
-          onClick={() => setOpen(false)}
-          style={{
-            position: "fixed", inset: 0, zIndex: 9999,
-            background: "rgba(0,0,0,.5)",
-            display: "flex", alignItems: "center", justifyContent: "center",
-            padding: 16,
-          }}
-        >
-          <div
-            onClick={e => e.stopPropagation()}
-            style={{
-              width: "min(420px, 100%)", maxHeight: "70vh", display: "flex", flexDirection: "column",
-              background: "var(--bg1, var(--bg2))",
-              border: "1px solid var(--b)", borderRadius: 12,
-              boxShadow: "0 16px 48px rgba(0,0,0,.5)",
-              overflow: "hidden",
-            }}
-          >
-            <div style={{
-              display: "flex", alignItems: "center", justifyContent: "space-between",
-              padding: "14px 16px", borderBottom: "1px solid var(--b)",
-            }}>
-              <span style={{ fontSize: 13, fontWeight: 600, color: "var(--t)" }}>选择模型 Provider</span>
-              <span onClick={() => setOpen(false)} style={{ cursor: "pointer", color: "var(--t3)", fontSize: 16, lineHeight: 1 }}>✕</span>
-            </div>
-            <div style={{ overflowY: "auto", WebkitOverflowScrolling: "touch", padding: 6 }}>
-              {PROVIDERS.map(p => {
-                const isSel = value === p.id;
-                const isHover = hovered === p.id;
-                return (
-                  <div
-                    key={p.id}
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => { onChange(p.id, p.defaultModel); setOpen(false); }}
-                    onMouseEnter={() => setHovered(p.id)}
-                    onMouseLeave={() => setHovered(h => (h === p.id ? null : h))}
-                    style={{
-                      display: "flex", alignItems: "center", gap: 8,
-                      padding: "11px 12px", borderRadius: 8, marginBottom: 2,
-                      background: isSel
-                        ? "color-mix(in srgb, var(--acc) 16%, transparent)"
-                        : isHover
-                        ? "color-mix(in srgb, var(--t) 7%, transparent)"
-                        : "transparent",
-                      color: isSel ? "var(--acc)" : "var(--t)",
-                      fontSize: 13, fontFamily: "var(--font)", cursor: "pointer",
-                      userSelect: "none", transition: "background .1s",
-                    }}
-                  >
-                    <span style={{ flex: 1, fontWeight: isSel ? 500 : 400 }}>{p.label}</span>
-                    {p.hint && (
-                      <span style={{ color: isSel ? "color-mix(in srgb, var(--acc) 70%, var(--t3))" : "var(--t3)", fontSize: 11 }}>
-                        {p.hint}
-                      </span>
-                    )}
-                    <span style={{ width: 12, textAlign: "center", color: "var(--acc)", fontSize: 12, flexShrink: 0 }}>
-                      {isSel ? "✓" : ""}
-                    </span>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
-
-function LLMModelBlock({
-  title, hint,
-  providerKey, modelKey, apiKeyKey, baseUrlKey,
-  vals, set,
-}: {
-  title: string; hint?: string;
-  providerKey: keyof HubSettings; modelKey: keyof HubSettings;
-  apiKeyKey: keyof HubSettings; baseUrlKey: keyof HubSettings;
-  vals: HubSettings;
-  set: <K extends keyof HubSettings>(k: K, v: HubSettings[K]) => void;
-}) {
-  const provider = (vals[providerKey] as string) || "";
-  const model    = (vals[modelKey]    as string) || "";
-  const apiKey   = (vals[apiKeyKey]   as string) || "";
-  const baseUrl  = (vals[baseUrlKey]  as string) || "";
-  const info     = PROVIDERS.find(p => p.id === provider);
-
-  return (
-    <div>
-      <div style={{ fontSize: 11, color: "var(--t2)", fontWeight: 600, marginBottom: 10 }}>
-        {title}
-        {hint && <span style={{ fontWeight: 400, color: "var(--t3)", marginLeft: 8 }}>{hint}</span>}
-      </div>
-
-      <div className="hs-label" style={{ marginBottom: 6 }}>选择 Provider</div>
-      <ProviderPicker
-        value={provider}
-        onChange={(id, defaultModel) => {
-          set(providerKey, id as HubSettings[typeof providerKey]);
-          if (!model && defaultModel)
-            set(modelKey, defaultModel as HubSettings[typeof modelKey]);
-        }}
-      />
-
-      {provider && (
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginTop: 10, alignItems: "end" }}>
-          <Field label="模型名称" hint={info?.examples ? `可用：${info.examples}` : (info?.defaultModel ? `推荐：${info.defaultModel}` : undefined)}>
-            <TxtInput
-              value={model}
-              onChange={v => set(modelKey, v as HubSettings[typeof modelKey])}
-              placeholder={info?.defaultModel || "模型名称"}
-            />
-          </Field>
-          <Field label={info?.envVar || "API Key"}>
-            <SecretInput
-              value={apiKey}
-              onChange={v => set(apiKeyKey, v as HubSettings[typeof apiKeyKey])}
-              placeholder={info?.envVar || "API Key"}
-            />
-          </Field>
-          {(provider === "custom" || baseUrl) && (
-            <Field label="Base URL" hint="自定义地址才需填，其他 provider 留空">
-              <TxtInput
-                value={baseUrl}
-                onChange={v => set(baseUrlKey, v as HubSettings[typeof baseUrlKey])}
-                placeholder="https://api.example.com/v1"
-              />
-            </Field>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
 
 // ── Health panel (simplified) ─────────────────────────────────────────────────
+
+/**
+ * 系统状态 + 一键自检，合成一块。
+ *
+ * 以前是固定三列网格，每格要塞「状态 · 名称 · 说明 · 按钮」，宽度不够，按钮被切成
+ * 「重装/修」、说明被截成「已配…」；自检又是上面单独一张卡。现在一行一项：名称、状态、
+ * 完整说明（长了换行）、按钮各占一列，分「核心服务 / 外部 Agent」两组。
+ *
+ * 状态分三种颜色：没就绪且影响使用的红 / 橙，**可选项没装没配是灰色**（外部 Agent、
+ * 第二家市场数据源）——以前一律红叉，看着像系统坏了一半。
+ */
+type InstallableComponent = "ivyea-agent" | "legacy" | "hermes" | "codex" | "claude" | "all";
+type Need = "must" | "should" | "optional";
 
 function HealthPanel() {
   const [health, setHealth] = useState<HealthResp | null>(null);
@@ -419,6 +134,9 @@ function HealthPanel() {
   const [err, setErr] = useState("");
   const [installing, setInstalling] = useState<string | null>(null);
   const [installLog, setInstallLog] = useState<string[]>([]);
+  const [selfBusy, setSelfBusy] = useState(false);
+  const [selfRes, setSelfRes] = useState<SelfCheckResp | null>(null);
+  const [selfErr, setSelfErr] = useState("");
 
   const check = useCallback(async () => {
     setLoading(true); setErr("");
@@ -429,7 +147,12 @@ function HealthPanel() {
 
   useEffect(() => { check(); }, [check]);
 
-  type InstallableComponent = "hermes" | "gbrain" | "ollama" | "codex" | "claude" | "all";
+  const runSelfCheck = async () => {
+    setSelfBusy(true); setSelfErr(""); setSelfRes(null);
+    try { setSelfRes(await selfCheckSettings()); }
+    catch (e: any) { setSelfErr(errText(e, "自检失败")); }
+    finally { setSelfBusy(false); }
+  };
 
   const installComponent = useCallback((component: InstallableComponent) => {
     if (installing) return;
@@ -458,31 +181,34 @@ function HealthPanel() {
     };
   }, [check, installing]);
 
-  const rows: Array<{ label: string; key: keyof HealthResp | string; nested?: string; install?: InstallableComponent }> = [
-    { label: "AI · 文本链可用",           key: "ai_chain", nested: "text" },
-    { label: "AI · 全局兜底大模型",       key: "ai_chain", nested: "global_fallback" },
-    { label: "AI · 视觉识别",             key: "ai_chain", nested: "vision" },
-    { label: "Apimart · 图片 / AI 服务", key: "apimart" },
-    { label: "Sorftime · 市场数据",       key: "sorftime" },
-    { label: "GBrain · 知识库 CLI",       key: "gbrain_bin", install: "gbrain" },
-    { label: "Ollama · 本地 Embedding",   key: "ollama", install: "ollama" },
-    { label: "Agent · hermes",            key: "runners", nested: "hermes", install: "hermes" },
-    { label: "Agent · codex",             key: "runners", nested: "codex", install: "codex" },
-    { label: "Agent · claude",            key: "runners", nested: "claude", install: "claude" },
-    { label: "Agent · kiro",              key: "runners", nested: "kiro" },
+  // 市场数据有一家就够：都没配才算「该配」，配了一家时另一家是可选
+  const anyMarket = !!(health?.sorftime?.ok || health?.sellersprite?.ok);
+  const groups: { title: string; rows: { label: string; key: string; nested?: string; install?: InstallableComponent; need: Need }[] }[] = [
+    { title: "核心服务", rows: [
+      { label: "IvyeaAgent 内置服务", key: "ivyea_agent", install: "ivyea-agent", need: "must" },
+      { label: "主脑", key: "ai_chain", nested: "text", need: "must" },
+      { label: "看图", key: "ai_chain", nested: "vision", need: "should" },
+      { label: "生图", key: "image", need: "should" },
+      { label: "Sorftime", key: "sorftime", need: anyMarket ? "optional" : "should" },
+      { label: "卖家精灵", key: "sellersprite", need: anyMarket ? "optional" : "should" },
+    ] },
+    { title: "外部 Agent（可选）", rows: [
+      { label: "Hermes", key: "runners", nested: "hermes", install: "hermes", need: "optional" },
+      { label: "Codex", key: "runners", nested: "codex", install: "codex", need: "optional" },
+      { label: "Claude", key: "runners", nested: "claude", install: "claude", need: "optional" },
+      { label: "Kiro", key: "runners", nested: "kiro", need: "optional" },
+    ] },
   ];
 
-  const get = (row: typeof rows[0]) => {
+  const get = (row: { key: string; nested?: string }) => {
     if (!health) return undefined;
-    const top = health[row.key as keyof HealthResp] as any;
-    if (row.nested) return top?.[row.nested];
-    return top;
+    const top = (health as any)[row.key];
+    return row.nested ? top?.[row.nested] : top;
   };
 
   const shortDetail = (detail: string): string => {
     if (!detail) return "";
-    // Abbreviate long absolute paths: show only the last segment
-    if (detail.startsWith("/") && detail.length > 32) {
+    if (detail.startsWith("/") && detail.length > 64) {
       const last = detail.split("/").filter(Boolean).pop() ?? detail;
       return "…/" + last;
     }
@@ -493,49 +219,102 @@ function HealthPanel() {
     return /(^|\s)(ERROR|Error|error|失败|中断|exited with code|Traceback)/.test(line);
   };
 
+  const all = groups.flatMap((g) => g.rows).filter((r) => get(r) !== undefined);
+  const ready = all.filter((r) => get(r)?.ok).length;
+  // 市场数据是「任意一家就行」：两家都没配只算一项要处理，不是两项
+  const isMarket = (r: { key: string }) => r.key === "sorftime" || r.key === "sellersprite";
+  const problems = all.filter((r) => !get(r)?.ok && r.need !== "optional" && !isMarket(r)).length
+    + (health && !anyMarket ? 1 : 0);
+  const pending = loading || (!health && !err);
+
   return (
-    <div className="hs-health" data-tour="settings-health">
-      <div className="hs-health-hd">
-        <div>
-          <div className="hs-section-title">系统状态</div>
-          <div className="hs-section-desc" style={{ marginTop: 4 }}>
-            <span style={{ color: "var(--acc)" }}>✓</span> 已就绪；
-            <span style={{ color: "var(--red)", marginLeft: 6 }}>✗</span> 未配置或检测失败。
-          </div>
+    <div className="hsx" data-tour="settings-health">
+      <div className="hsx-hd">
+        <div className="hsx-sum">
+          {pending ? <span className="hsx-muted">检测中…</span> : !health ? (
+            // 检测请求本身失败：别显示「0/0 项就绪 · 必需的都好了」，那等于说一切正常
+            <span className="hsx-bad">没检测成功，状态未知</span>
+          ) : (
+            <>
+              <b className="dsx-num">{ready}/{all.length}</b> 项就绪
+              {problems > 0 ? <span className="hsx-bad">{problems} 项要处理</span> : <span className="hsx-good">必需的都好了</span>}
+            </>
+          )}
         </div>
-        <button className="hs-refresh-btn" onClick={check} disabled={loading}>
-          {loading ? "检测中…" : "↻ 重新检测"}
-        </button>
+        <div className="hsx-acts">
+          <button type="button" className="hs-test-btn" onClick={check} disabled={loading}>{loading ? "检测中…" : "重新检测"}</button>
+          <button type="button" className="hs-test-btn" onClick={runSelfCheck} disabled={selfBusy}
+                  title="对每个已配置的项真实调用一次，查出「配了但用不了」的">
+            {selfBusy ? "测试中…（每项真实调用一次）" : "全部真实测一遍"}
+          </button>
+        </div>
       </div>
-      {err && <div className="hs-health-err">{err}</div>}
-      <div className="hs-health-grid">
-        {rows.map(row => {
-          const item = get(row);
-          const full = item?.detail || "";
-          return (
-            <div key={row.label} className="hs-health-row">
-              <Dot ok={item?.ok} loading={loading || (!health && !err)} />
-              <span className="hs-health-label">{row.label}</span>
-              <span className="hs-health-detail" title={full}>{shortDetail(full)}</span>
-              {row.install && (
-                <button
-                  className="hs-refresh-btn"
-                  style={{ padding: "2px 8px", fontSize: 10 }}
-                  disabled={!!installing}
-                  // Always offer this, even when detected as installed: a broken /
-                  // incompatible build (e.g. an old GBrain v0.35) reports "ok" yet
-                  // still needs a clean reinstall, so hiding the button would trap
-                  // the user with no way to repair it.
-                  onClick={() => installComponent(row.install!)}
-                  title={item?.ok ? "已安装，可重装/修复以替换损坏或不兼容的版本" : undefined}
-                >
-                  {installing === row.install ? "安装中…" : (item?.ok ? "重装/修复" : "安装/修复")}
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      {err && <div className="hsx-err">{err}</div>}
+
+      {groups.map((g) => (
+        <section key={g.title} className="hsx-group">
+          <h4>{g.title}</h4>
+          <ul>
+            {g.rows.map((row) => {
+              const item = get(row);
+              if (health && item === undefined) return null;   // 后端没有这一项（老版本）就不画
+              const ok = !!item?.ok;
+              const tone = pending ? "wait" : ok ? "ok" : row.need === "must" ? "bad" : row.need === "should" ? "warn" : "off";
+              const word = pending ? "…" : ok ? "就绪"
+                : row.need === "optional" ? (row.install || row.key === "runners" ? "未安装" : "未配置")
+                : "没就绪";
+              const full = item?.detail || "";
+              return (
+                <li key={row.label} className={"hsx-row is-" + tone}>
+                  <span className="hsx-name">
+                    {row.label}
+                    {/* 视觉是三档链：光一个「就绪」说不清能到什么程度，档位徽标补上 */}
+                    {typeof item?.tier === "number" && item.tier > 0 && (
+                      <span className="hs-tier-chip" data-tier={item.tier} title={item.tier_label || ""}>T{item.tier}</span>
+                    )}
+                  </span>
+                  <span className="hsx-state">{word}</span>
+                  {/* 说明和状态一个意思（「未安装」写两遍）时不重复 */}
+                  <span className="hsx-detail" title={full}>{full.trim() === word ? "" : shortDetail(full)}</span>
+                  <span className="hsx-act">
+                    {row.install && (
+                      <button type="button" className="hs-test-btn" disabled={!!installing}
+                        // 检测为已安装也给：版本坏了 / 不兼容时也报「就绪」，藏掉按钮就没处修了
+                        onClick={() => installComponent(row.install!)}
+                        title={ok ? "已安装，可重装/修复以替换损坏或不兼容的版本" : undefined}>
+                        {installing === row.install ? "安装中…" : ok ? "重装" : "安装"}
+                      </button>
+                    )}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      ))}
+
+      {(selfRes || selfErr) && (
+        <section className="hsx-group hsx-self">
+          <h4>真实测试结果
+            {selfRes && <small>通过 {selfRes.ok} · 失败 {selfRes.err} · 未配置 {selfRes.skip}</small>}
+          </h4>
+          {selfErr && <div className="hsx-err">{selfErr}</div>}
+          {selfRes && (
+            <ul>
+              {/* 接口返回的格式不对时别把整个设置页带崩 */}
+              {(Array.isArray(selfRes.results) ? selfRes.results : []).map((r) => (
+                <li key={r.key} className={"hsx-row is-" + (r.status === "ok" ? "ok" : r.status === "err" ? "bad" : "off")}>
+                  <span className="hsx-name">{r.label}</span>
+                  <span className="hsx-state">{r.status === "ok" ? "通过" : r.status === "err" ? "失败" : "未配置"}</span>
+                  <span className="hsx-detail" title={r.detail}>{r.detail}</span>
+                  <span className="hsx-act" />
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
       {installLog.length > 0 && (
         <div className="hs-install-log" role="log" aria-live="polite">
           {installLog.slice(-80).map((line, i) => (
@@ -568,7 +347,7 @@ function ChangePassword() {
       setOld(""); setNext(""); setConfirm("");
       setTimeout(() => { setStatus("idle"); setMsg(""); }, 3000);
     } catch (e: any) {
-      setStatus("error"); setMsg(e?.response?.data?.detail || "修改失败");
+      setStatus("error"); setMsg(errText(e, "修改失败"));
       setTimeout(() => setStatus("idle"), 3000);
     }
   };
@@ -582,10 +361,6 @@ function ChangePassword() {
             修改登录密码（至少 8 位）。忘记密码时删掉 <code>data/hub_settings.json</code> 里的 <code>password_hash</code> 字段后重启服务。
           </div>
         </div>
-        <button className={"hs-save-btn" + (status !== "idle" ? " hs-save-" + status : "")}
-          onClick={save} disabled={status === "saving"}>
-          {status === "saving" ? "保存中…" : status === "ok" ? "✓ 已更新" : status === "error" ? "× 失败" : "修改密码"}
-        </button>
       </div>
       <div className="hs-fields">
         <div className="hs-row3">
@@ -601,28 +376,12 @@ function ChangePassword() {
         </div>
         {msg && <div className={"hs-pw-msg" + (status === "ok" ? " ok" : " err")}>{msg}</div>}
       </div>
-    </div>
-  );
-}
-
-// ── Advanced accordion ────────────────────────────────────────────────────────
-
-function AdvancedBlock({ children }: { children: React.ReactNode }) {
-  const [open, setOpen] = useState(false);
-  return (
-    <div className="hs-advanced">
-      <button
-        type="button"
-        className="hs-advanced-toggle"
-        onClick={() => setOpen(o => !o)}
-      >
-        <span style={{ display: "inline-block", transition: "transform .15s", transform: open ? "rotate(90deg)" : "none" }}>▶</span>
-        <span className="hs-advanced-toggle-label">高级选项</span>
-        <span className="hs-advanced-toggle-sub">
-          {open ? "点击收起" : "Token 监控 · Imgflow · 飞书通知 · CPU 告警 · 内嵌服务 · Kiro"}
-        </span>
-      </button>
-      {open && <div className="hs-advanced-body">{children}</div>}
+      <div className="hs-section-ft">
+        <button type="button" className={"hs-save-btn" + (status !== "idle" ? " hs-save-" + status : "")}
+          onClick={save} disabled={status === "saving"}>
+          {status === "saving" ? "保存中…" : status === "ok" ? "✓ 已更新" : status === "error" ? "× 失败" : "修改密码"}
+        </button>
+      </div>
     </div>
   );
 }
@@ -630,29 +389,495 @@ function AdvancedBlock({ children }: { children: React.ReactNode }) {
 // ── Main page ─────────────────────────────────────────────────────────────────
 
 const EMPTY: HubSettings = {
+  ruiguan_token: "",
   hermes_provider: "", hermes_model: "", hermes_api_key: "", hermes_base_url: "",
   hermes_fallback_provider: "", hermes_fallback_model: "",
   hermes_fallback_api_key: "", hermes_fallback_base_url: "",
   assistant_provider: "", assistant_model: "", assistant_api_key: "", assistant_base_url: "",
+  assistant_vision_model: "",
+  vision_provider: "", vision_model: "", vision_api_key: "", vision_base_url: "",
+  ivyea_agent_url: "http://127.0.0.1:8765", ivyea_agent_token: "", ivyea_agent_auto_start: true,
+  ivyea_agent_provider: "", ivyea_agent_model: "", ivyea_agent_api_key: "", ivyea_agent_base_url: "",
   image_model: "", image_api_key: "", image_base_url: "",
-  gbrain_embed_provider: "", gbrain_embed_model: "", gbrain_embed_api_key: "",
-  apimart_key: "", apimart_base: "https://api.apimart.ai/v1",
-  text_ai_providers: "hermes,assistant,codex,claude",
-  vision_ai_providers: "openai,assistant", deepseek_api_key: "", news_feeds: "",
-  sorftime_key: "", sif_key: "", sellersprite_key: "", ruiguan_token: "",
-  imgflow_url: "http://127.0.0.1:3001",
-  gbrain_bin: "", brain_root: "", openai_api_key: "",
+  sorftime_key: "", sif_key: "", sellersprite_key: "",
+  brain_root: "",
   alert_webhook: "", alert_app_id: "", alert_app_secret: "", alert_chat_id: "",
+  alert_feishu_domain: "feishu",
   alert_threshold: 80, alert_sustain: 5, alert_cooldown: 30,
-  dashboard_url: "", terminal_url: "",
+  terminal_url: "",
   hermes_bin: "", codex_bin: "", claude_bin: "", kiro_cli_bin: "",
   hermes_db: "", codex_db: "", feishu_codex_db: "",
   kiro_gateway_db: "", kiro_cli_db: "", kiro_cli_sessions_dir: "",
   claude_projects_dir: "", hermes_node_bin: "", bun_bin: "",
   autofix_enabled: false,
+  skill_market_enabled: false,
+  skill_market_url: "",
+  skill_market_pubkey: "",
+  skill_market_allow_class_b: false,
+  notify_webhook: "",
+  notify_events: "",
+  ai_budget_monthly_usd: 0,
 };
 
-export default function HubSettings() {
+// ── 外观 / 显示：字体族 + 全局字号（即时生效 + localStorage，无后端）───────────────
+/** 通知渠道与 AI 预算。管理员专属；非管理员拿到 403 就整块不渲染。 */
+
+function NotifySection({
+  vals, set, save,
+}: {
+  vals: Partial<HubSettings>;
+  set: <K extends keyof HubSettings>(k: K, v: HubSettings[K]) => void;
+  save: (keys: (keyof HubSettings)[], vals: Partial<HubSettings>) => Promise<void>;
+}) {
+  const [cfg, setCfg] = useState<NotifyConfig | null>(null);
+  const [budget, setBudget] = useState<BudgetStatus | null>(null);
+  const [denied, setDenied] = useState(false);
+  const [testing, setTesting] = useState(false);
+  const [result, setResult] = useState<{ ok: boolean; detail: string } | null>(null);
+
+  const reload = useCallback(async () => {
+    try {
+      const [c, b] = await Promise.all([getNotifyConfig(), getBudget()]);
+      setCfg(c);
+      setBudget(b);
+    } catch {
+      setDenied(true);
+    }
+  }, []);
+  useEffect(() => { void reload(); }, [reload]);
+
+  if (denied) return null;
+
+  const picked: string[] = (() => {
+    const raw = (vals.notify_events || "").trim();
+    if (!raw) return cfg?.enabled_events || [];
+    try {
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.map(String) : [];
+    } catch { return []; }
+  })();
+
+  const toggle = (key: string) => {
+    const next = picked.includes(key) ? picked.filter((k) => k !== key) : [...picked, key];
+    set("notify_events", JSON.stringify(next));
+  };
+
+  const runTest = async () => {
+    setTesting(true);
+    setResult(null);
+    try {
+      // 先把地址存下来再测 —— 否则用户改了输入框直接点测试，测的还是旧地址，
+      // 结果对不上会让人以为是通知功能坏了。
+      await save(["notify_webhook"], vals);
+      setResult(await testNotify());
+      await reload();
+    } catch {
+      setResult({ ok: false, detail: "保存或发送失败" });
+    } finally { setTesting(false); }
+  };
+
+  const CHANNEL_LABEL: Record<string, string> = {
+    feishu: "飞书", dingtalk: "钉钉", wecom: "企业微信",
+    slack: "Slack", generic: "自定义接收端",
+  };
+
+  return (
+    <Section
+      title="通知与 AI 预算"
+      desc="机器在那头跑，人在别处。任务挂了、这个月花超了，直接推到你手机上。"
+      keys={["notify_webhook", "notify_events", "ai_budget_monthly_usd"]}
+      vals={vals} onSave={save}
+    >
+      <Field
+        label="通知地址（Webhook）"
+        hint={<>
+          支持飞书、钉钉、企业微信、Slack 和自建接收端 —— <b>粘进来就行，是哪一家我们自己认</b>。
+          {cfg?.webhook_set && cfg.channel && <>当前识别为「{CHANNEL_LABEL[cfg.channel] || cfg.channel}」。</>}
+          {" "}报文里只有事件类型、任务名和时间，<b>不含任何店铺数据或密钥</b>。
+        </>}
+      >
+        <div className="hs-key-inline">
+          <TxtInput value={vals.notify_webhook || ""} onChange={(v) => set("notify_webhook", v)}
+            placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" />
+          <button className="hs-test-btn" onClick={runTest} disabled={testing || !vals.notify_webhook}>
+            {testing ? "发送中…" : "发条测试消息"}
+          </button>
+        </div>
+        {result && (
+          <div className="ms" style={{ marginTop: 6, color: result.ok ? "var(--acc)" : "var(--red)" }}>
+            {result.ok ? "✓ " : "× "}{result.detail}
+          </div>
+        )}
+      </Field>
+
+      {cfg && (
+        <Field label="发哪些事" hint="默认只发需要你动手的三类。每跑完一个任务都响一次的机器人，三天就会被静音。">
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 12 }}>
+            {Object.entries(cfg.events).map(([key, label]) => (
+              <label key={key} className="hs-toggle-line" style={{ margin: 0 }}>
+                <input type="checkbox" checked={picked.includes(key)} onChange={() => toggle(key)} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </div>
+        </Field>
+      )}
+
+      <Field
+        label="每月 AI 预算（美元）"
+        hint={<>
+          填 0 表示不设预算。超了会推一条通知，<b>每月只提醒一次</b>，
+          且<b>不会掐掉正在跑的任务</b> —— 这是按公开价目表对 token 的本地估算，不是账单，
+          拿估算值去停用户的活儿，错一次就是事故。
+        </>}
+      >
+        <TxtInput value={String(vals.ai_budget_monthly_usd ?? 0)}
+          onChange={(v) => set("ai_budget_monthly_usd", Number(v) || 0)} placeholder="0" />
+        {budget?.enabled && (
+          <div className="ms" style={{ marginTop: 6 }}>
+            {budget.month} 已用 <b>${budget.spend_usd.toFixed(2)}</b> / ${budget.limit_usd.toFixed(2)}
+            （{Math.round(budget.ratio * 100)}%）
+            {budget.exceeded && <span style={{ color: "var(--red)" }}> · 已超</span>}
+          </div>
+        )}
+      </Field>
+    </Section>
+  );
+}
+
+/** 对外 MCP：把这台机器的亚马逊能力开放给 Claude Desktop / Cursor 等客户端。
+ *
+ *  管理员专属。非管理员拿到 403，这一整块就不渲染 —— 与其给他一个点了报错的
+ *  面板，不如干脆不出现。 */
+function McpSection() {
+  const [tokens, setTokens] = useState<McpToken[] | null>(null);
+  const [denied, setDenied] = useState(false);
+  const [endpoint, setEndpoint] = useState("");
+  const [name, setName] = useState("");
+  const [allowWrite, setAllowWrite] = useState(false);
+  const [ttl, setTtl] = useState(0);
+  const [fresh, setFresh] = useState<IssuedToken | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState("");
+
+  const reload = useCallback(async () => {
+    try {
+      const [list, cfg] = await Promise.all([listMcpTokens(), getMcpClientConfig()]);
+      setTokens(list.tokens);
+      setEndpoint(cfg.endpoint);
+    } catch {
+      setDenied(true);
+    }
+  }, []);
+  useEffect(() => { void reload(); }, [reload]);
+
+  if (denied) return null;
+
+  const issue = async () => {
+    setBusy(true);
+    try {
+      setFresh(await issueMcpToken(name || "未命名", allowWrite ? ["read", "write"] : ["read"], ttl));
+      setName("");
+      await reload();
+    } finally { setBusy(false); }
+  };
+
+  const revoke = async (t: McpToken) => {
+    if (!window.confirm(`撤销「${t.name}」？用它连着的客户端会立刻断开，且无法恢复。`)) return;
+    await revokeMcpToken(t.id);
+    if (fresh?.id === t.id) setFresh(null);
+    await reload();
+  };
+
+  const snippet = JSON.stringify({
+    mcpServers: {
+      "ivyea-ops": {
+        type: "http",
+        url: endpoint || "http://<你的 IvyeaOps 地址>/api/mcp",
+        headers: { Authorization: `Bearer ${fresh?.token || "<粘贴你的令牌>"}` },
+      },
+    },
+  }, null, 2);
+
+  const copy = async (text: string, what: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(what);
+      setTimeout(() => setCopied(""), 2000);
+    } catch { /* 剪贴板在非 HTTPS 下不可用，用户可以手动选中复制 */ }
+  };
+
+  const when = (ts: number | null) =>
+    ts ? new Date(ts * 1000).toLocaleString("zh-CN", { hour12: false }) : "—";
+
+  return (
+    <div className="hs-section">
+      <div className="hs-section-hd">
+        <div>
+          <div className="hs-section-title">对外 MCP（让别的 AI 用上你的数据）</div>
+          <div className="hs-section-desc">
+            生成一个令牌，Claude Desktop、Cursor 或任何支持 MCP 的客户端就能调用这台机器上的广告结论、
+            知识库和关键词调研。<b>令牌指向的是你自己的服务器</b> —— 数据不经过我们，也不经过任何第三方云。
+          </div>
+        </div>
+      </div>
+      <div className="hs-fields">
+        <div className="hs-agent-card hs-agent-card-wide">
+          <div className="hs-agent-card-title">新建令牌</div>
+          <div className="hs-agent-card-desc">
+            明文<b>只显示这一次</b>，关掉就再也拿不到（服务端只存哈希）。丢了就撤销重发。
+          </div>
+          <div className="hs-test-row" style={{ marginTop: 8, gap: 8, flexWrap: "wrap" }}>
+            <TxtInput value={name} onChange={setName} placeholder="用途备注，如「我的 MacBook 上的 Claude」" />
+            <SheetSelect className="hs-input" value={String(ttl)} onChange={(v) => setTtl(Number(v))}
+              title="有效期" options={[
+                { value: "0", label: "永久有效" },
+                { value: "30", label: "30 天后过期" },
+                { value: "90", label: "90 天后过期" },
+                { value: "365", label: "一年后过期" },
+              ]} />
+            <button className="hs-save-btn" onClick={issue} disabled={busy}>
+              {busy ? "生成中…" : "生成令牌"}
+            </button>
+          </div>
+          <label className="hs-toggle-line">
+            <input type="checkbox" checked={allowWrite} onChange={(e) => setAllowWrite(e.target.checked)} />
+            <span>
+              允许写操作（改广告投放）——
+              <b>默认不给</b>。做分析的令牌不该顺带具备改你真实投放的能力。
+            </span>
+          </label>
+          {fresh && (
+            <div className="hs-agent-card" style={{ marginTop: 10, borderColor: "var(--acc)" }}>
+              <div className="hs-agent-card-title">令牌已生成 —— 现在复制，之后看不到了</div>
+              <code style={{ display: "block", wordBreak: "break-all", padding: "8px 0" }}>{fresh.token}</code>
+              <button className="hs-test-btn" onClick={() => copy(fresh.token, "token")}>
+                {copied === "token" ? "✓ 已复制" : "复制令牌"}
+              </button>
+            </div>
+          )}
+        </div>
+
+        <div className="hs-agent-card hs-agent-card-wide">
+          <div className="hs-agent-card-title">客户端配置</div>
+          <div className="hs-agent-card-desc">
+            粘进 Claude Desktop 的 <code>claude_desktop_config.json</code> 或 Cursor 的 <code>mcp.json</code>，重启客户端即可。
+            对方机器要能访问到这个地址；<b>暴露到公网时务必套 HTTPS</b> —— 令牌是明文放在请求头里的。
+          </div>
+          <pre style={{ overflowX: "auto", fontSize: "var(--fs-12)", margin: "8px 0" }}>{snippet}</pre>
+          <button className="hs-test-btn" onClick={() => copy(snippet, "cfg")}>
+            {copied === "cfg" ? "✓ 已复制" : "复制配置"}
+          </button>
+        </div>
+
+        <div className="hs-agent-card hs-agent-card-wide">
+          <div className="hs-agent-card-title">已发出的令牌</div>
+          {tokens === null ? (
+            <div className="hs-agent-card-desc">加载中…</div>
+          ) : tokens.length === 0 ? (
+            <div className="hs-agent-card-desc">还没有发过令牌。</div>
+          ) : (
+            <table className="hs-table" style={{ width: "100%", fontSize: "var(--fs-13)" }}>
+              <thead>
+                <tr>
+                  <th style={{ textAlign: "left" }}>备注</th>
+                  <th style={{ textAlign: "left" }}>权限</th>
+                  <th style={{ textAlign: "left" }}>最后使用</th>
+                  <th style={{ textAlign: "left" }}>过期</th>
+                  <th />
+                </tr>
+              </thead>
+              <tbody>
+                {tokens.map((t) => (
+                  <tr key={t.id} style={t.revoked ? { opacity: 0.45 } : undefined}>
+                    <td>{t.name}</td>
+                    <td>{t.scopes.includes("write") ? "读 + 写" : "只读"}</td>
+                    {/* 显示最后使用时间，用户才判断得出哪个令牌早就该撤销了 */}
+                    <td>{t.revoked ? "已撤销" : when(t.last_used_at)}</td>
+                    <td>{t.expires_at ? when(t.expires_at) : "永久"}</td>
+                    <td>
+                      {!t.revoked && (
+                        <button className="hs-test-btn" onClick={() => revoke(t)}>撤销</button>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AppearanceSection() {
+  // 用 router 的 hash 而不是 window.location.hash + hashchange：应用内 navigate 走的是
+  // history.pushState，**pushState 不派发 hashchange**，只听那个事件在站内点根本不响。
+  const { hash } = useLocation();
+  const [fontId, setFontId] = useState(getFontId());
+  const [zoom, setZoom] = useState(getZoom());
+  const [weight, setWeight] = useState(getWeight());
+
+  // 账户菜单里的「字体与字号」深链到这里（/hub-settings#appearance）。
+  //
+  // 这里踩过两次，两次的表现都是"点了没反应，停在设置首页"：
+  //
+  // 1. **滚一次是不够的。** 这一页的内容是异步来的（设置值、健康检查、MCP 列表…），
+  //    挂载那一帧页面还很短，滚过去之后上面的内容陆续到达、把目标一路往下推，
+  //    最终停在的位置和目标毫无关系。所以要**滚到位置稳定为止**。
+  // 2. **已经在这一页时不会重新挂载。** 用户在设置页里点账户菜单的「字体与字号」，
+  //    路由只是加了个 hash，组件不重挂，useEffect 不再跑 —— 所以依赖里要有 hash。
+  //    **别用 window 的 hashchange**：应用内 navigate 走 pushState，不派发那个事件。
+  useEffect(() => {
+    let raf = 0;
+    let timer = 0;
+    const scrollToSelf = () => {
+      window.clearTimeout(timer);
+      cancelAnimationFrame(raf);
+      let lastTop = Number.NaN;
+      let stableFor = 0;
+      const deadline = Date.now() + 3000;   // 兜底：再长也不能一直滚下去
+      const step = () => {
+        const el = document.getElementById("appearance");
+        if (!el) return;
+        const top = el.getBoundingClientRect().top;
+        el.scrollIntoView({ block: "start", behavior: "smooth" });
+        // 连续两次量到的位置一致（±2px）才算稳了 —— 说明上面的内容不再增高。
+        stableFor = Math.abs(top - lastTop) < 2 ? stableFor + 1 : 0;
+        lastTop = top;
+        if (stableFor >= 2 || Date.now() > deadline) {
+          el.classList.add("hs-section-hit");         // 到了要能看出来
+          window.setTimeout(() => el.classList.remove("hs-section-hit"), 1600);
+          return;
+        }
+        timer = window.setTimeout(() => { raf = requestAnimationFrame(step); }, 160);
+      };
+      raf = requestAnimationFrame(step);
+    };
+
+    if (hash === "#appearance") scrollToSelf();
+    return () => {
+      window.clearTimeout(timer);
+      cancelAnimationFrame(raf);
+    };
+    // hash 进依赖：从别的页面跳进来、以及已经在这一页时再点一次，都要滚。
+  }, [hash]);
+
+  const onFont = (id: string) => { setFontId(id); applyFont(id); };
+  const onZoom = (v: number) => { setZoom(v); applyZoom(v); };
+  const onWeight = (v: number) => { setWeight(v); applyWeight(v); };
+  return (
+    <div className="hs-section">
+      <div className="hs-section-hd">
+        <div>
+          <div className="hs-section-title">外观 / 显示</div>
+          <div className="hs-section-desc">
+            调整全局字体和字号，让界面更清晰。改动即时生效，仅影响当前设备（不上传、不影响他人）。
+          </div>
+        </div>
+      </div>
+      <div className="hs-fields">
+        <div className="hs-agent-grid">
+          <div className="hs-agent-card">
+            <div className="hs-agent-card-title">字体</div>
+            <div className="hs-agent-card-desc">
+              默认「跟随主题」。想更好看就选「Inter + 系统中文 · 推荐」——
+              数字和英文换成 Inter，汉字仍用系统里最好的那支（苹方 / 雅黑），只多下 48KB。
+              想让每台机器长得一模一样，选「思源黑体 · 内置字库」（自带字库，首次约 2MB）。
+            </div>
+            <div style={{ marginTop: 8 }}>
+              <SheetSelect className="hs-input" value={fontId} onChange={onFont} title="选择字体"
+                options={FONT_OPTIONS.map((o) => ({ value: o.id, label: o.label }))} />
+            </div>
+          </div>
+
+          <div className="hs-agent-card">
+            <div className="hs-agent-card-title">字号</div>
+            <div className="hs-agent-card-desc">整体缩放界面（含图标与间距），等同浏览器的放大/缩小。</div>
+            <div className="hs-test-row" style={{ marginTop: 8, gap: 6, flexWrap: "wrap" }}>
+              {ZOOM_OPTIONS.map((o) => {
+                const active = Math.abs(zoom - o.value) < 1e-6;
+                return (
+                  <button key={o.id} type="button" className="hs-test-btn" onClick={() => onZoom(o.value)}
+                    style={active ? { borderColor: "var(--acc)", color: "var(--acc)" } : undefined}>
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="hs-agent-card">
+            <div className="hs-agent-card-title">字重（加粗）</div>
+            <div className="hs-agent-card-desc">觉得字太细可调粗。只加粗正文，标题不受影响；手机、桌面都生效。</div>
+            <div className="hs-test-row" style={{ marginTop: 8, gap: 6, flexWrap: "wrap" }}>
+              {WEIGHT_OPTIONS.map((o) => {
+                const active = weight === o.value;
+                return (
+                  <button key={o.id} type="button" className="hs-test-btn" onClick={() => onWeight(o.value)}
+                    style={active ? { borderColor: "var(--acc)", color: "var(--acc)" } : undefined}>
+                    {o.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="hs-agent-card" style={{ gridColumn: "1 / -1" }}>
+            <div className="hs-agent-card-title">预览</div>
+            <div style={{ marginTop: 6, fontSize: "var(--fs-14)", lineHeight: 1.8, color: "var(--t)" }}>
+              IvyeaOps 广告优化 · Listing 诊断 · 知识库检索 — The quick brown fox 0123456789
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+/** 说明文字的显隐开关。
+ *
+ *  **默认必须是"显示"。** 这些说明装的不是废话，是操作指引 ——「登录 sorftime.com
+ *  → 账户设置 → API」「留空 = 不带 Token」「保存后自动注册为 MCP 数据源」。默认藏
+ *  起来，第一次配置的人打开就是一排空输入框，不知道 key 从哪儿来。所以只记住
+ *  "用户主动关过"这件事：嫌烦的人点一次永久清爽，新用户第一次进来照样有指引。 */
+const HS_HELP_KEY = "ivyea-ops.hs.help";
+
+function useHelpVisible(): [boolean, (v: boolean) => void] {
+  const [on, setOn] = useState<boolean>(() => {
+    try { return localStorage.getItem(HS_HELP_KEY) !== "off"; } catch { return true; }
+  });
+  const set = (v: boolean) => {
+    setOn(v);
+    try { localStorage.setItem(HS_HELP_KEY, v ? "on" : "off"); } catch { /* 隐私模式下存不了，不影响本次会话 */ }
+  };
+  return [on, set];
+}
+
+/**
+ * 系统配置。
+ *
+ * 首屏是连接中心（settings/ConnectionCenter）：AI 模型、领星、亚马逊、市场数据、飞书，
+ * 每张卡只问连上必需的那两三项。其余区块收成一行一行的折叠项，点开才渲染 ——
+ * 原来是一整页 11 个区块、57 个输入项的长滚动，常用的和几乎用不到的挤在一起。
+ *
+ * 存储键、默认值一个没改：这是纯界面的重排，老用户已有的配置原样显示在新位置。
+ *
+ * @param focusSection 深链要落到的分区 id（对话框传进来）。折叠项的 id 就是它，
+ *   命中的那一项以展开态渲染 —— 目标在折叠里没渲染出来，滚动就无从谈起
+ *   （「字体与字号」点了没反应，当年就是这个原因）。`conn:<id>` 直接展开那张连接卡。
+ *   直接打开 /hub-settings#appearance 这种带 hash 的地址也一样。
+ */
+export default function HubSettings({ focusSection = "" }: { focusSection?: string } = {}) {
+  const [helpOn, setHelpOn] = useHelpVisible();
+  // 订阅登录、通知、对外 MCP、用户管理只给管理员看：后端那几个端点也是 require_admin，
+  // 这里只是别把一个按下去必然 403 的按钮摆在普通用户面前。
+  const { role } = useAuth();
+  const isAdmin = role === "admin";
+  const { hash } = useLocation();
+  const target = focusSection || (hash ? decodeURIComponent(hash.slice(1)) : "");
   const [vals, setVals] = useState<HubSettings>(EMPTY);
   const [loading, setLoading] = useState(true);
   const [loadErr, setLoadErr] = useState("");
@@ -660,7 +885,7 @@ export default function HubSettings() {
   useEffect(() => {
     getSettings()
       .then(r => { setVals({ ...EMPTY, ...r.settings }); setLoading(false); })
-      .catch(e => { setLoadErr(String(e?.response?.data?.detail || e?.message || "加载失败")); setLoading(false); });
+      .catch(e => { setLoadErr(String(errText(e, "加载失败"))); setLoading(false); });
   }, []);
 
   const set = useCallback(<K extends keyof HubSettings>(k: K, v: HubSettings[K]) => {
@@ -683,7 +908,7 @@ export default function HubSettings() {
     setVals({ ...EMPTY, ...r.settings });
   }, []);
 
-  const [gbrainPathsOpen, setGbrainPathsOpen] = useState(false);
+  const at = (id: string) => target === id;
 
   if (loading) return (
     <div aria-busy="true" aria-live="polite" style={{ display: "grid", gap: 12, maxWidth: 720 }}>
@@ -697,382 +922,233 @@ export default function HubSettings() {
   );
   if (loadErr) return <div className="hs-error">加载失败：{loadErr}</div>;
 
+  const budget = Number(vals.ai_budget_monthly_usd) || 0;
   return (
-    <div className="hs-page modern-page modern-settings-page">
+    <div className={"hs-page" + (helpOn ? "" : " hs-quiet")}>
+      <PageHeader title="系统配置"
+        meta={<MetaItem>先把下面几张卡连上，其余按需再开</MetaItem>}
+        actions={
+          <label className="hsx-help" title={helpOn ? "隐藏每一项的说明文字，只留标签和输入框" : "显示每一项的说明文字（含取 key 的步骤）"}>
+            <Switch checked={helpOn} onChange={setHelpOn} />显示说明
+          </label>
+        } />
 
-      {/* ── Header ── */}
-      <div className="hs-header">
-        <span className="hs-header-icon">⊙</span>
-        <div>
-          <div className="hs-header-title">系统配置</div>
-          <div className="hs-header-sub">填写下方密钥后点保存即可直接使用，大多数场景只需填「数据源」一栏。</div>
-        </div>
-      </div>
+      <ConnectionCenter vals={vals} set={set} save={save} isAdmin={isAdmin} focus={target} />
 
-      <AutodetectPanel onApply={applySuggestions} />
-      <HealthPanel />
-
-      {/* -- 区块 1: 数据源 -- */}
-      <Section
-        title="数据源"
-        desc={<>填 key 保存后<strong>自动配置到 Hermes MCP</strong>，无需手动操作。有哪个用哪个，都填则按情况择优调用。</>}
-        keys={["sorftime_key", "sif_key", "sellersprite_key", "ruiguan_token", "apimart_key", "apimart_base"]}
-        vals={vals} onSave={save}
-      >
-        <Field
-          label={<><Tag kind="rec">推荐</Tag>Sorftime Key</>}
-          hint={<>市场调研、关键词趋势。登录 sorftime.com → 账户设置 → API。</>}
+      <FoldGroup id="more" title="更多设置">
+        <Fold id="vision" title="看图模型" defaultOpen={at("vision")}
+          summary={vals.vision_model || "主脑能看图就不用配"}>
+        <Section
+          title="看图模型"
+          desc={<>Listing 成图质检、竞品套图分析、聊天里发的图用它。主脑自己能看图时<b>不用配</b>；
+            主脑是纯文字模型（比如 DeepSeek）时在这里补一个能看图的，硅基流动的 Qwen3-VL 有免费档。</>}
+          keys={["vision_provider", "vision_model", "vision_api_key", "vision_base_url"]}
+          vals={vals} onSave={save}
+          actions={vals.vision_provider && vals.vision_api_key
+            ? <TestButton settingKey="vision_api_key" value={vals.vision_api_key} label="测试连通" /> : undefined}
         >
-          <SecretInput value={vals.sorftime_key} onChange={v => set("sorftime_key", v)} placeholder="你的 Sorftime key" />
-          <TestButton settingKey="sorftime_key" value={vals.sorftime_key} label="测试" />
-        </Field>
+          <LLMModelBlock
+            providerKey="vision_provider" modelKey="vision_model"
+            apiKeyKey="vision_api_key" baseUrlKey="vision_base_url"
+            slot="vision" hintKind="vision"
+            inherit={vals.ivyea_agent_provider ? [{
+              label: "沿用主脑账号",
+              title: "抄主脑那套厂商、密钥和地址，只需再挑一个能看图的模型",
+              run: () => {
+                set("vision_provider", vals.ivyea_agent_provider);
+                set("vision_api_key", vals.ivyea_agent_api_key);
+                set("vision_base_url", vals.ivyea_agent_base_url);
+              },
+            }] : undefined}
+            vals={vals} set={set}
+          />
+        </Section>
+        </Fold>
 
-        <Field
-          label={<><Tag kind="rec">推荐</Tag>SIF Key</>}
-          hint={<>深度分析工具箱（关键词竞争、竞品信号、流量异常）。登录 sif.com → 获取 API Key。</>}
+        <Fold id="image" title="生图模型" defaultOpen={at("image")}
+          summary={vals.image_api_key && vals.image_base_url ? (vals.image_model || "已配置") : "还没配：作图、Listing 出图、图片翻译要用"}>
+        <Section
+          title="生图模型"
+          desc={<>任务台作图、Listing 出图、图片翻译共用这一套。任何兼容 OpenAI <code>/images/generations</code> 的平台都行，
+            同步返回图片或返回任务号都支持。</>}
+          keys={["image_base_url", "image_api_key", "image_model"]}
+          vals={vals} onSave={save}
+          actions={<TestButton settingKey="image_base_url" value={vals.image_base_url} label="测试接口（先保存）" />}
         >
-          <SecretInput value={vals.sif_key} onChange={v => set("sif_key", v)} placeholder="你的 SIF key" />
-          <TestButton settingKey="sif_key" value={vals.sif_key} label="测试" />
-        </Field>
-
-        <Field
-          label={<><Tag kind="opt">可选</Tag>卖家精灵 Secret Key</>}
-          hint={<>竞品关键词分析。保存后自动注册 Hermes MCP，hermes 对话中即可调用。登录 sellersprite.com → 账户 → API Key。</>}
-        >
-          <SecretInput value={vals.sellersprite_key} onChange={v => set("sellersprite_key", v)} placeholder="你的卖家精灵 Secret Key" />
-          <TestButton settingKey="sellersprite_key" value={vals.sellersprite_key} label="测试" />
-        </Field>
-
-        <Field
-          label={<><Tag kind="opt">可选</Tag>睿观 Token</>}
-          hint={<>用于「分析工具 / 专利查询」中的发明专利和外观专利检测。</>}
-        >
-          <SecretInput value={vals.ruiguan_token} onChange={v => set("ruiguan_token", v)} placeholder="Token" />
-          <TestButton settingKey="ruiguan_token" value={vals.ruiguan_token} label="测试" />
-        </Field>
-
-        <Field
-          label={<><Tag kind="opt">可选</Tag>Apimart API Key</>}
-          hint={<>仅 Listing 图片生成需要。登录 apimart.ai → 控制台 → API Keys。</>}
-        >
-          <SecretInput value={vals.apimart_key} onChange={v => set("apimart_key", v)} placeholder="sk-..." />
-          <TestButton settingKey="apimart_key" value={vals.apimart_key} label="测试" />
-        </Field>
-      </Section>
-
-      {/* -- 区块 2: 大模型 -- */}
-      <Section
-        title="大模型"
-        desc="配置 Hermes 使用的主模型和 fallback 模型。保存后立即生效，下次调用 hermes 时自动使用新配置。"
-        keys={[
-          "hermes_provider", "hermes_model", "hermes_api_key", "hermes_base_url",
-          "hermes_fallback_provider", "hermes_fallback_model",
-          "hermes_fallback_api_key", "hermes_fallback_base_url",
-        ]}
-        vals={vals} onSave={save}
-      >
-        <LLMModelBlock
-          title="主模型"
-          providerKey="hermes_provider" modelKey="hermes_model"
-          apiKeyKey="hermes_api_key" baseUrlKey="hermes_base_url"
-          vals={vals} set={set}
-        />
-        <div style={{ borderTop: "1px solid var(--b)", margin: "12px 0" }} />
-        <LLMModelBlock
-          title="Fallback 模型（可选）"
-          hint="主模型限流或报错时自动切换到这里"
-          providerKey="hermes_fallback_provider" modelKey="hermes_fallback_model"
-          apiKeyKey="hermes_fallback_api_key" baseUrlKey="hermes_fallback_base_url"
-          vals={vals} set={set}
-        />
-      </Section>
-
-      {/* -- 应用模型：AI 问答 / AI 生图（直连大模型，不走智能体）-- */}
-      <Section
-        title="应用模型"
-        dataTour="settings-fallback"
-        desc={<>「全局兜底大模型」是所有板块的<strong>统一降级出口</strong>：当 Hermes/Codex/Claude 都不可用时各板块都会调它，同时它也是「AI 问答」用的模型。「AI 生图」直接调生图 API。均<strong>不经过智能体</strong>；留空则回退默认链路（DeepSeek→Apimart）。</>}
-        keys={[
-          "assistant_provider", "assistant_model", "assistant_api_key", "assistant_base_url",
-          "image_model", "image_api_key", "image_base_url",
-        ]}
-        vals={vals} onSave={save}
-      >
-        <LLMModelBlock
-          title="全局兜底大模型（兼 AI 问答）"
-          hint="所有板块的智能体（Hermes/Codex/Claude）都不可用时，统一降级调用这个模型；同时也是「AI 问答」使用的模型。建议配一个稳定的文本大模型。"
-          providerKey="assistant_provider" modelKey="assistant_model"
-          apiKeyKey="assistant_api_key" baseUrlKey="assistant_base_url"
-          vals={vals} set={set}
-        />
-        <div style={{ borderTop: "1px solid var(--b)", margin: "12px 0" }} />
-        <div style={{ fontSize: 11, color: "var(--t2)", fontWeight: 600, marginBottom: 10 }}>
-          AI 生图
-          <span style={{ fontWeight: 400, color: "var(--t3)", marginLeft: 8 }}>留空用默认 Apimart gpt-image-2</span>
-        </div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, alignItems: "end" }}>
-          <Field label="模型名称" hint="默认 gpt-image-2">
-            <TxtInput value={vals.image_model} onChange={v => set("image_model", v)} placeholder="gpt-image-2" />
-          </Field>
-          <Field label="API Key" hint="留空复用 Apimart key">
-            <SecretInput value={vals.image_api_key} onChange={v => set("image_api_key", v)} placeholder="留空 = 复用 Apimart key" />
-          </Field>
-          <Field label="Base URL" hint="留空复用 Apimart 地址">
-            <TxtInput value={vals.image_base_url} onChange={v => set("image_base_url", v)} placeholder="留空 = 复用 Apimart 地址" />
-          </Field>
-        </div>
-      </Section>
-
-      {/* -- 区块 3: 智能体 -- */}
-      <Section
-        title="智能体"
-        desc={<>Hermes、Claude、GBrain 均从系统 PATH <strong>自动发现</strong>，绿色即代表可用，无需手动配置路径。</>}
-        keys={["hermes_bin", "codex_bin", "claude_bin", "text_ai_providers", "autofix_enabled",
-          "vision_ai_providers", "openai_api_key", "deepseek_api_key",
-          "gbrain_bin", "brain_root",
-          "gbrain_embed_provider", "gbrain_embed_model", "gbrain_embed_api_key"]}
-        vals={vals} onSave={save}
-      >
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 12 }}>
-          {(["hermes", "codex", "claude"] as const).map(name => {
-            const key = `${name}_bin` as keyof HubSettings;
-            const val = (vals[key] as string) || "";
-            return (
-              <TestButton key={name} settingKey={key} value={val}
-                label={`${name === "hermes" ? "Hermes" : name === "codex" ? "Codex" : "Claude"} 检测`} />
-            );
-          })}
-          <TestButton settingKey="kiro_cli_bin" value={(vals.kiro_cli_bin as string) || ""} label="Kiro 检测" />
-        </div>
-
-        <button
-          type="button"
-          onClick={() => setGbrainPathsOpen(o => !o)}
-          style={{
-            display: "flex", alignItems: "center", gap: 6, marginBottom: 4,
-            background: "transparent", border: "1px solid var(--b)", borderRadius: 4,
-            padding: "5px 12px", color: "var(--t3)", fontSize: 11,
-            cursor: "pointer", fontFamily: "var(--font)",
-          }}
-        >
-          <span style={{ display: "inline-block", transition: "transform .15s", transform: gbrainPathsOpen ? "rotate(90deg)" : "none" }}>▶</span>
-          手动指定路径（自动发现失败时才需要）
-        </button>
-
-        {gbrainPathsOpen && (
-          <div style={{ paddingLeft: 10, borderLeft: "2px solid var(--b)" }}>
-            <Field label={<><Tag kind="opt">可选</Tag>AI 提供商顺序（全局降级链）</>}
-              hint={<>逗号分隔，按顺序尝试：<code>hermes</code> <code>assistant</code>（全局兜底大模型）<code>codex</code> <code>claude</code> <code>apimart</code> <code>deepseek</code>。所有板块的文本 AI 都走这条链。</>}>
-              <TxtInput value={vals.text_ai_providers} onChange={v => set("text_ai_providers", v)} placeholder="hermes,assistant,codex,claude" />
+          <div className="hs-row2">
+            <Field label="接口地址" hint="到 /v1 为止。">
+              <TxtInput value={vals.image_base_url} onChange={v => set("image_base_url", v)} placeholder="https://api.example.com/v1" />
             </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>视觉识别顺序（图片分析）</>}
-              hint={<>逗号分隔，按顺序尝试：<code>openai</code> <code>assistant</code>（支持视觉的全局兜底）。Listing「AI 图片分析」走这条链。apimart 只生图、无视觉，不在此列。</>}>
-              <TxtInput value={vals.vision_ai_providers} onChange={v => set("vision_ai_providers", v)} placeholder="openai,assistant" />
+            <Field label="API Key">
+              <SecretInput value={vals.image_api_key} onChange={v => set("image_api_key", v)} placeholder="sk-..." />
             </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>OpenAI API Key（视觉识别）</>}
-              hint={<>用于「AI 图片分析」的视觉模型（GPT‑4o 系）。登录 platform.openai.com → API Keys。</>}>
-              <SecretInput value={vals.openai_api_key} onChange={v => set("openai_api_key", v)} placeholder="sk-..." />
+            <Field label="模型名称" hint="点右边从平台的清单里挑；拉不到清单就照平台文档手填。">
+              <ModelNameInput
+                slot="image"
+                provider="" baseUrl={vals.image_base_url} apiKey={vals.image_api_key}
+                value={vals.image_model} onChange={v => set("image_model", v)}
+                placeholder="gpt-image-2" hintKind="image"
+                fallbackModels={["gpt-image-2", "gpt-image-1", "dall-e-3", "flux-1.1-pro",
+                                 "flux-kontext-pro", "seedream-4.0", "Tongyi-MAI/Z-Image-Turbo"]}
+              />
             </Field>
-            <Field label={<><Tag kind="opt">可选 · 进阶</Tag>DeepSeek 专用 Key</>}
-              hint={<>仅当把 <code>deepseek</code> 单独加进上面「AI 提供商顺序」时才需要；多数人用上面的「全局兜底大模型」选 DeepSeek 即可，无需在此填。</>}>
-              <SecretInput value={vals.deepseek_api_key} onChange={v => set("deepseek_api_key", v)} placeholder="sk-..." />
-            </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>Hermes 路径</>} hint="留空 = PATH 自动发现">
-              <TxtInput value={vals.hermes_bin} onChange={v => set("hermes_bin", v)} placeholder="留空 = PATH 自动发现" />
-            </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>Claude 路径</>} hint={<>留空 = PATH 自动发现。<code>npm i -g @anthropic-ai/claude-code</code></>}>
-              <TxtInput value={vals.claude_bin} onChange={v => set("claude_bin", v)} placeholder="留空 = PATH 自动发现" />
-            </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>GBrain 路径</>} hint={<>留空 = PATH 自动发现（通常 <code>~/.bun/bin/gbrain</code>）。</>}>
-              <TxtInput value={vals.gbrain_bin} onChange={v => set("gbrain_bin", v)} placeholder="留空 = PATH 自动发现" />
-            </Field>
-            <Field label={<><Tag kind="opt">可选</Tag>知识库根目录</>} hint={<>GBrain 笔记目录，留空 = <code>~/brain</code>。</>}>
-              <TxtInput value={vals.brain_root} onChange={v => set("brain_root", v)} placeholder="~/brain" />
-            </Field>
-            <div style={{ gridColumn: "1 / -1", borderTop: "1px solid var(--b)", margin: "4px 0 2px", paddingTop: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--t2)", fontWeight: 600, marginBottom: 2 }}>
-                知识库语义检索（Embedding）
-              </div>
-              <div style={{ fontSize: 10, color: "var(--t3)", marginBottom: 8 }}>
-                配置后知识库支持语义检索；留空则仅关键词检索（不影响对话）。注意：deepseek 等纯对话模型不提供 embedding。
-              </div>
-            </div>
-            <Field label={<><Tag kind="opt">可选</Tag>Embedding 服务商</>}
-              hint={<>支持 embedding 的服务商。<code>ollama</code> 本地免费（需先 pull 模型），其余需对应 API Key。</>}>
-              <SheetSelect className="hs-input" value={vals.gbrain_embed_provider} title="Embedding 服务商"
-                onChange={p => {
-                  set("gbrain_embed_provider", p);
-                  if (p && !vals.gbrain_embed_model) {
-                    const dm: Record<string, string> = {
-                      openai: "text-embedding-3-large", zhipu: "embedding-3",
-                      dashscope: "text-embedding-v3", minimax: "embo-01",
-                      voyage: "voyage-3", google: "text-embedding-004",
-                      ollama: "nomic-embed-text",
-                    };
-                    if (dm[p]) set("gbrain_embed_model", dm[p]);
-                  }
-                }}
-                options={[
-                  { value: "", label: "未配置（关键词检索）" },
-                  { value: "ollama", label: "Ollama（本地免费）" },
-                  { value: "zhipu", label: "智谱 Zhipu" },
-                  { value: "dashscope", label: "阿里 DashScope" },
-                  { value: "minimax", label: "MiniMax" },
-                  { value: "openai", label: "OpenAI" },
-                  { value: "voyage", label: "Voyage" },
-                  { value: "google", label: "Google" },
-                ]} />
-            </Field>
-            {vals.gbrain_embed_provider && (
-              <Field label="Embedding 模型" hint="已按服务商预填默认值，可改">
-                <TxtInput value={vals.gbrain_embed_model} onChange={v => set("gbrain_embed_model", v)} placeholder="模型名" />
-              </Field>
-            )}
-            {vals.gbrain_embed_provider && vals.gbrain_embed_provider !== "ollama" && (
-              <Field label="Embedding API Key" hint="保存后写入 Hermes 环境，GBrain 自动读取">
-                <SecretInput value={vals.gbrain_embed_api_key} onChange={v => set("gbrain_embed_api_key", v)} placeholder="对应服务商的 API Key" />
-              </Field>
-            )}
           </div>
+        </Section>
+        </Fold>
+
+        {isAdmin && (
+          <Fold id="search" title="网页搜索" defaultOpen={at("search")}
+            summary="Agent 联网查资料用；不配也能用内置的">
+            <SearchSection />
+          </Fold>
         )}
 
-        <Field label={<><Tag kind="opt">功能</Tag>自动修复 Bug</>}
-          hint={<>开启后，功能报错时弹窗询问是否 AI 修复（hermes 在隔离副本中排查，你审核 diff 后应用）。默认关闭。</>}>
-          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, color: "var(--t2)", cursor: "pointer" }}>
-            <input type="checkbox" checked={vals.autofix_enabled}
-              onChange={e => set("autofix_enabled", e.target.checked)} />
-            {vals.autofix_enabled ? "已开启" : "已关闭"}
-          </label>
-        </Field>
-      </Section>
+        {isAdmin && (
+          <Fold id="notify" title="通知与 AI 预算" defaultOpen={at("notify")}
+            summary={[vals.notify_webhook ? "已设通知地址" : "没设通知地址", budget > 0 ? `每月 ${budget} 美元` : "不限预算"].join(" · ")}>
+            <NotifySection vals={vals} set={set} save={save} />
+          </Fold>
+        )}
 
-      {/* -- 区块 3 & 4: 通知 + 高级（折叠） -- */}
-      <AdvancedBlock>
-
-        {/* 飞书通知 */}
+        <Fold id="ai-optional" title="功能开关" defaultOpen={at("ai-optional")}
+          summary={`能力市场 ${vals.skill_market_enabled ? "开" : "关"} · 自动修复 ${vals.autofix_enabled ? "开" : "关"}`}>
         <Section
-          title="飞书 / Lark 通知"
-          desc="CPU 告警推送到飞书群。Webhook（渠道 A）和自建应用（渠道 B）任选其一。"
-          keys={["alert_webhook", "alert_app_id", "alert_app_secret", "alert_chat_id", "alert_threshold", "alert_sustain", "alert_cooldown"]}
+          title="功能开关"
+          keys={["autofix_enabled", "skill_market_enabled", "skill_market_url", "skill_market_pubkey",
+            "skill_market_allow_class_b"]}
           vals={vals} onSave={save}
         >
-          <Field label="Webhook 地址" hint={<>群机器人 → 添加自定义机器人，复制 URL。设关键词 "IvyeaOps" 或 "CPU"。</>}>
-            <SecretInput value={vals.alert_webhook} onChange={v => set("alert_webhook", v)}
-              placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/..." />
-            <TestButton settingKey="alert_webhook" value={vals.alert_webhook} label="发测试消息" />
-          </Field>
-          <div className="hs-row3">
-            <Field label="App ID" hint="cli_ 开头">
-              <TxtInput value={vals.alert_app_id} onChange={v => set("alert_app_id", v)} placeholder="cli_xxx" />
-            </Field>
-            <Field label="App Secret">
-              <SecretInput value={vals.alert_app_secret} onChange={v => set("alert_app_secret", v)} placeholder="App Secret" />
-            </Field>
-            <Field label="Chat ID" hint="oc_ 开头">
-              <TxtInput value={vals.alert_chat_id} onChange={v => set("alert_chat_id", v)} placeholder="oc_..." />
-            </Field>
+          <div className="hs-agent-card hs-agent-card-wide">
+            <div className="hs-agent-card-title"><Tag kind="opt">功能</Tag>能力市场（门道社区）</div>
+            <div className="hs-agent-card-desc">
+              从门道社区浏览并安装 Skill。<b>默认关闭</b>：它会向社区发起请求，而 IvyeaOps 的默认立场是数据不出你的机器。
+              开启后也只在你主动浏览或安装时联网 —— 请求匿名、不带机器标识、不回传任何使用统计；装过的 Skill 落在本地，断网照常用。
+              安装前会先给你看这个 Skill 的能力清单，确认后才落盘。
+            </div>
+            <label className="hs-toggle-line">
+              <input type="checkbox" checked={vals.skill_market_enabled}
+                onChange={e => set("skill_market_enabled", e.target.checked)} />
+              <span>{vals.skill_market_enabled ? "能力市场已开启（Skill 中心 → 社区市场）" : "能力市场已关闭"}</span>
+            </label>
+            {vals.skill_market_enabled && (
+              <>
+                <label className="hs-toggle-line">
+                  <input type="checkbox" checked={!!vals.skill_market_allow_class_b}
+                    onChange={e => set("skill_market_allow_class_b", e.target.checked)} />
+                  <span>
+                    允许一键安装<b>含可执行脚本</b>的技能（B 类）——
+                    {vals.skill_market_allow_class_b ? "已开启" : "默认关闭"}
+                  </span>
+                </label>
+                <div className="hs-hint" style={{ marginTop: -4, marginBottom: 10 }}>
+                  关着的时候<b>不是不能用</b>：安装包随时可以下载下来自己审、自己放进技能库。
+                  打开只是省掉手动那步 —— 每次安装仍会把脚本清单逐条列出来让你确认。
+                  这类技能里的代码会在 Agent 用到它时在你机器上运行，
+                  而社区内容<b>未经官方审计</b>。
+                </div>
+                <Fold id="market-source" title="换市场源" summary="自建镜像的地址和公钥" nav={false} sub>
+                <Field label="市场地址" hint={<>留空用默认的门道社区。可换成自建镜像 —— 换源之后仍会校验安装包的校验和与签名。</>}>
+                  <TxtInput value={vals.skill_market_url} onChange={v => set("skill_market_url", v)}
+                    placeholder="https://mendao.ivyea.com/api/market" />
+                </Field>
+                <Field label={<><Tag kind="opt">可选</Tag>市场公钥</>}
+                  hint={<>用于校验安装包签名。留空则只校验 sha256（能证明"没传坏"，但证明不了"是那边发布的那份"）。</>}>
+                  <TxtInput value={vals.skill_market_pubkey} onChange={v => set("skill_market_pubkey", v)}
+                    placeholder="base64 编码的 Ed25519 公钥" />
+                </Field>
+                </Fold>
+              </>
+            )}
           </div>
-          <div className="hs-row3" style={{ marginTop: 8 }}>
-            <Field label="触发阈值">
-              <NumInput value={vals.alert_threshold} onChange={v => set("alert_threshold", v)} min={10} max={9999} unit="%" />
-            </Field>
-            <Field label="持续时长">
-              <NumInput value={vals.alert_sustain} onChange={v => set("alert_sustain", v)} min={1} max={60} unit="分钟" />
-            </Field>
-            <Field label="冷却时间">
-              <NumInput value={vals.alert_cooldown} onChange={v => set("alert_cooldown", v)} min={1} max={1440} unit="分钟" />
-            </Field>
+
+          <div className="hs-agent-card hs-agent-card-wide">
+            <div className="hs-agent-card-title"><Tag kind="opt">功能</Tag>自动修复 Bug</div>
+            <div className="hs-agent-card-desc">开启后，功能报错时弹窗询问是否 AI 修复；在隔离副本中排查，你审核 diff 后应用。默认关闭。</div>
+            <label className="hs-toggle-line">
+              <input type="checkbox" checked={vals.autofix_enabled}
+                onChange={e => set("autofix_enabled", e.target.checked)} />
+              <span>{vals.autofix_enabled ? "自动修复已开启" : "自动修复已关闭"}</span>
+            </label>
           </div>
         </Section>
+        </Fold>
 
-        {/* 高级 / 运维 */}
+        {isAdmin && (
+          <Fold id="mcp" title="对外 MCP" defaultOpen={at("mcp")} summary="让 Claude Desktop / Cursor 用上这台机器的数据">
+            <McpSection />
+          </Fold>
+        )}
+
+        <Fold id="appearance" title="外观" defaultOpen={at("appearance")} summary="字体 · 字号 · 字重">
+          <AppearanceSection />
+        </Fold>
+
+        {isAdmin && (
+          <Fold id="users" title="用户与权限" defaultOpen={at("users")} summary="审批注册 · 停用 · 板块授权">
+            <Suspense fallback={<div className="skeleton line lg" />}>
+              <UsersPanel embedded />
+            </Suspense>
+          </Fold>
+        )}
+
+        <Fold id="password" title="账号安全" defaultOpen={at("password")} summary="修改登录密码">
+          <ChangePassword />
+        </Fold>
+
+        <Link to="/capabilities?tab=skills&seg=manage&sub=settings" className="hsf hsf-link">
+          <span className="hsf-hd">
+            <span className="hsf-title">Skill Studio 配置</span>
+            <span className="hsf-sum">快照保留 · 编辑器主题 · Git 导入</span>
+            <span className="hsf-go">前往 →</span>
+          </span>
+        </Link>
+      </FoldGroup>
+
+      <FoldGroup id="legacy" title="运维" nav>
+        <Fold id="health" title="系统状态" nav={false} defaultOpen={at("health")}
+          summary="各服务就绪情况 · 外部 Agent 安装与修复">
+          <HealthPanel />
+        </Fold>
+        <Fold id="ops-paths" title="路径" nav={false} defaultOpen={at("ops-paths") || at("hermes")}
+          summary="外部 CLI · 用量监控数据库 · 外部终端，都能自动找到">
+          <AutodetectPanel onApply={applySuggestions} />
         <Section
-          title="高级 / 运维"
-          desc="Listing 图片后端、嵌入服务 URL、Token 监控 DB 路径、Kiro 集成等。通常无需改动。"
-          keys={["imgflow_url", "dashboard_url", "terminal_url", "hermes_db", "codex_db", "claude_projects_dir",
-            "apimart_base", "kiro_cli_bin", "kiro_gateway_db", "kiro_cli_db", "kiro_cli_sessions_dir",
-            "feishu_codex_db", "hermes_node_bin", "bun_bin", "news_feeds"]}
+          title="路径"
+          desc="全部留空就是自动查找。只有自动查不到时才需要填。"
+          keys={["hermes_bin", "codex_bin", "claude_bin", "kiro_cli_bin", "hermes_node_bin", "bun_bin", "brain_root",
+            "terminal_url", "hermes_db", "codex_db", "claude_projects_dir", "kiro_gateway_db", "kiro_cli_db",
+            "kiro_cli_sessions_dir", "feishu_codex_db"]}
           vals={vals} onSave={save}
         >
-          <div className="hs-field-group-title">资讯 RSS 源</div>
-          <Field label={<><Tag kind="opt">可选</Tag>资讯 RSS 源</>}
-            hint={<>「资讯」板块的抓取源，每行一条 <code>url | 来源名 | 分类</code>（分类 = <code>ai_industry</code> 或 <code>amazon_seller</code>）。留空 = 用内置默认源。</>}>
-            <AreaInput value={vals.news_feeds} onChange={v => set("news_feeds", v)} rows={4}
-              placeholder={"https://example.com/feed.xml | 来源名 | ai_industry\nhttps://.../rss | 卖家资讯 | amazon_seller"} />
-          </Field>
-          <div className="hs-field-group-title">图片生成 · 嵌入服务</div>
-          <Field label={<><Tag kind="opt">可选</Tag>Imgflow 地址</>} hint={<>Listing 图片处理后端，默认 <code>http://127.0.0.1:3001</code>。</>}>
-            <TxtInput value={vals.imgflow_url} onChange={v => set("imgflow_url", v)} placeholder="http://127.0.0.1:3001" />
-            <TestButton settingKey="imgflow_url" value={vals.imgflow_url} label="测试" />
-          </Field>
-          <Field label={<><Tag kind="opt">可选</Tag>Apimart 地址</>} hint="非官方网关才需改，否则保持默认。">
-            <TxtInput value={vals.apimart_base} onChange={v => set("apimart_base", v)} placeholder="https://api.apimart.ai/v1" />
-          </Field>
-          <div className="hs-row3">
-            <Field label="仪表盘地址">
-              <TxtInput value={vals.dashboard_url} onChange={v => set("dashboard_url", v)} placeholder="https://..." />
-            </Field>
-            <Field label="外部终端地址">
-              <TxtInput value={vals.terminal_url} onChange={v => set("terminal_url", v)} placeholder="https://..." />
-            </Field>
-          </div>
-
-          <div className="hs-field-group-title" style={{ marginTop: 12 }}>Token 用量监控（DB 路径）</div>
-          <div className="hs-row3">
-            <Field label="Hermes state.db">
-              <TxtInput value={vals.hermes_db} onChange={v => set("hermes_db", v)} placeholder="~/.hermes/state.db" />
-            </Field>
-            <Field label="Codex state DB">
-              <TxtInput value={vals.codex_db} onChange={v => set("codex_db", v)} placeholder="~/.codex/state_5.sqlite" />
-            </Field>
-            <Field label="Claude projects 目录">
-              <TxtInput value={vals.claude_projects_dir} onChange={v => set("claude_projects_dir", v)} placeholder="~/.claude/projects" />
-            </Field>
-          </div>
-
-          <div className="hs-field-group-title" style={{ marginTop: 12 }}>Kiro · 飞书-Codex · PATH</div>
-          <div className="hs-row3">
-            <Field label="kiro-cli 路径">
-              <TxtInput value={vals.kiro_cli_bin as string} onChange={v => set("kiro_cli_bin", v)} placeholder="PATH 自动发现" />
-            </Field>
-            <Field label="Hermes Node 目录">
-              <TxtInput value={vals.hermes_node_bin as string} onChange={v => set("hermes_node_bin", v)} placeholder="~/.hermes/node/bin" />
-            </Field>
-            <Field label="Bun 目录">
-              <TxtInput value={vals.bun_bin as string} onChange={v => set("bun_bin", v)} placeholder="~/.bun/bin" />
-            </Field>
-          </div>
-          <div className="hs-row3">
-            <Field label="Kiro Gateway DB">
-              <TxtInput value={vals.kiro_gateway_db as string} onChange={v => set("kiro_gateway_db", v)} placeholder="~/kiro-gateway/usage.db" />
-            </Field>
-            <Field label="Kiro CLI DB">
-              <TxtInput value={vals.kiro_cli_db as string} onChange={v => set("kiro_cli_db", v)} placeholder="~/.local/share/kiro-cli/data.sqlite3" />
-            </Field>
-            <Field label="飞书-Codex 中继 DB">
-              <TxtInput value={vals.feishu_codex_db as string} onChange={v => set("feishu_codex_db", v)} placeholder="~/feishu-codex-relay/..." />
-            </Field>
-          </div>
+          {([
+            ["外部 CLI", [["claude_bin", "Claude", "PATH 自动查找"], ["codex_bin", "Codex", "PATH 自动查找"],
+              ["hermes_bin", "Hermes", "PATH 自动查找"], ["kiro_cli_bin", "Kiro", "PATH 自动查找"],
+              ["hermes_node_bin", "Hermes 的 Node 目录", "~/.hermes/node/bin"], ["bun_bin", "Bun 目录", "~/.bun/bin"]]],
+            ["用量监控读哪些库", [["claude_projects_dir", "Claude 会话目录", "~/.claude/projects"],
+              ["codex_db", "Codex 数据库", "~/.codex/state_5.sqlite"], ["hermes_db", "Hermes 数据库", "~/.hermes/state.db"],
+              ["kiro_cli_db", "Kiro CLI 数据库", "~/.local/share/kiro-cli/data.sqlite3"],
+              ["kiro_gateway_db", "Kiro Gateway 数据库", "~/kiro-gateway/usage.db"],
+              ["kiro_cli_sessions_dir", "Kiro 会话目录", "~/.kiro/sessions/cli"],
+              ["feishu_codex_db", "飞书 Codex 中继数据库", "自动查找"]]],
+            ["其他", [["terminal_url", "外部终端地址", "https://..."], ["brain_root", "旧笔记目录", "~/brain"]]],
+          ] as [string, [keyof HubSettings, string, string][]][]).map(([group, rows]) => (
+            <div key={group}>
+              <div className="hs-field-group-title" style={{ marginTop: 14 }}>{group}</div>
+              <div className="hs-row3">
+                {rows.map(([k, label, ph]) => (
+                  <Field key={k} label={label}>
+                    <div className="hs-key-inline">
+                      <TxtInput value={String(vals[k] ?? "")} onChange={v => set(k, v as never)} placeholder={ph} />
+                      {k.endsWith("_bin") && k !== "bun_bin" && k !== "hermes_node_bin" && <TestButton settingKey={k} value={String(vals[k] ?? "")} label="检测" />}
+                    </div>
+                  </Field>
+                ))}
+              </div>
+            </div>
+          ))}
         </Section>
-
-      </AdvancedBlock>
-
-      {/* ── 账号安全 ── */}
-      <ChangePassword />
-
-      {/* ── Skill Studio 跳转 ── */}
-      <div className="hs-section hs-section-link">
-        <div className="hs-section-hd">
-          <div>
-            <div className="hs-section-title">Skill Studio 配置</div>
-            <div className="hs-section-desc">快照保留策略、编辑器主题、Git 导入设置等。</div>
-          </div>
-          <Link to="/skill/settings" className="hs-save-btn" style={{ textDecoration: "none" }}>
-            前往配置 →
-          </Link>
-        </div>
-      </div>
-
+        </Fold>
+      </FoldGroup>
     </div>
   );
 }

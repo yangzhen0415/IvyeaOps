@@ -1,3 +1,4 @@
+import { DRIVEN_PROVIDERS, drivenOr } from '../../../constants/providers';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { authenticatedFetch } from '../../../utils/api';
 import type { PendingPermissionRequest, PermissionMode } from '../types/types';
@@ -19,6 +20,8 @@ const FALLBACK_DEFAULT_MODEL: Record<LLMProvider, string> = {
   // (config.yaml primary) and self-heals once the catalog loads.
   hermes: 'default',
   agy: 'default',
+  // ivyea 的主脑在 CLI 内配置（ivyea /model），chat -p 无 -m 覆盖，只有 default。
+  ivyea: 'default',
 };
 
 const getPermissionModesForProvider = (provider: LLMProvider): PermissionMode[] => {
@@ -30,6 +33,11 @@ const getPermissionModesForProvider = (provider: LLMProvider): PermissionMode[] 
   }
   if (provider === 'opencode' || provider === 'hermes' || provider === 'agy') {
     return ['default'];
+  }
+  if (provider === 'ivyea') {
+    // default → --permission-mode policy（按 ~/.ivyea/policy.json 判定）；
+    // bypassPermissions → --approve-all（全放行）。
+    return ['default', 'bypassPermissions'];
   }
   return ['default', 'acceptEdits', 'bypassPermissions', 'plan'];
 };
@@ -58,11 +66,23 @@ type ChangeActiveModelApiResponse = {
   };
 };
 
+// A single-provider synthetic project (Ivyea Agent / Hermes 会话 / Antigravity):
+// all its sessions belong to one non-claude provider and the claude `sessions`
+// bucket is empty. Regular code projects return null (don't force a provider).
+const deriveSyntheticProjectProvider = (project: Project | null): LLMProvider | null => {
+  if (!project) return null;
+  if ((project.sessions?.length ?? 0) > 0) return null;
+  if ((project.ivyeaSessions?.length ?? 0) > 0) return 'ivyea';
+  if ((project.hermesSessions?.length ?? 0) > 0) return 'hermes';
+  if ((project.agySessions?.length ?? 0) > 0) return 'agy';
+  return null;
+};
+
 export function useChatProviderState({ selectedSession, selectedProject }: UseChatProviderStateArgs) {
   const [permissionMode, setPermissionMode] = useState<PermissionMode>('default');
   const [pendingPermissionRequests, setPendingPermissionRequests] = useState<PendingPermissionRequest[]>([]);
   const [provider, setProvider] = useState<LLMProvider>(() => {
-    return (localStorage.getItem('selected-provider') as LLMProvider) || 'claude';
+    return drivenOr(localStorage.getItem('selected-provider'));
   });
   const [cursorModel, setCursorModel] = useState<string>(() => {
     return localStorage.getItem('cursor-model') || FALLBACK_DEFAULT_MODEL.cursor;
@@ -85,6 +105,23 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   const [agyModel, setAgyModel] = useState<string>(() => {
     return localStorage.getItem('agy-model') || FALLBACK_DEFAULT_MODEL.agy;
   });
+  const [ivyeaModel, setIvyeaModel] = useState<string>(() => {
+    return localStorage.getItem('ivyea-model') || FALLBACK_DEFAULT_MODEL.ivyea;
+  });
+
+  // Keep the reactive provider in sync with the opened session / project so the
+  // composer placeholder + message avatar show the right agent immediately.
+  // (Previously the ws handler only updated localStorage live → the correct
+  // agent/icon appeared only after a refresh re-read it; new ivyea sessions
+  // showed Claude until then.) A new session under a single-provider synthetic
+  // project (Ivyea Agent / Hermes) derives its provider from that project.
+  useEffect(() => {
+    const sessionProvider = (selectedSession?.__provider as LLMProvider | undefined) || undefined;
+    const next = sessionProvider || deriveSyntheticProjectProvider(selectedProject);
+    if (next) {
+      setProvider((prev) => (prev === next ? prev : next));
+    }
+  }, [selectedSession, selectedProject]);
 
   const [providerModelCatalog, setProviderModelCatalog] = useState<
     Partial<Record<LLMProvider, ProviderModelsDefinition>>
@@ -135,12 +172,18 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
       return;
     }
 
+    if (targetProvider === 'ivyea') {
+      setIvyeaModel(model);
+      localStorage.setItem('ivyea-model', model);
+      return;
+    }
+
     setOpenCodeModel(model);
     localStorage.setItem('opencode-model', model);
   }, []);
 
   const loadProviderModels = useCallback(async (options: { bypassCache?: boolean } = {}) => {
-    const providers: LLMProvider[] = ['claude', 'cursor', 'codex', 'gemini', 'opencode', 'hermes', 'agy'];
+    const providers = DRIVEN_PROVIDERS;
     const requestId = providerModelsRequestIdRef.current + 1;
     providerModelsRequestIdRef.current = requestId;
     const isHardRefresh = options.bypassCache === true;
@@ -310,6 +353,19 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
   }, [providerModelCatalog.agy, agyModel]);
 
   useEffect(() => {
+    const ivyea = providerModelCatalog.ivyea;
+    if (ivyea) {
+      const next = pickStoredOrCurrent('ivyea-model', ivyeaModel, ivyea);
+      if (next !== ivyeaModel) {
+        setIvyeaModel(next);
+      }
+      if (localStorage.getItem('ivyea-model') !== next) {
+        localStorage.setItem('ivyea-model', next);
+      }
+    }
+  }, [providerModelCatalog.ivyea, ivyeaModel]);
+
+  useEffect(() => {
     if (!selectedSession?.id) {
       return;
     }
@@ -405,6 +461,8 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
       throw new Error('Unable to change the active model for this session.');
     }
 
+    // 模型是每条消息带过去的：不记下来，下一条还是老模型（以前这里说「已切换」其实没切）
+    setStoredProviderModel(targetProvider, body.data.model || model);
     return {
       scope: 'session' as const,
       changed: body.data.changed === true,
@@ -429,6 +487,8 @@ export function useChatProviderState({ selectedSession, selectedProject }: UseCh
     setHermesModel,
     agyModel,
     setAgyModel,
+    ivyeaModel,
+    setIvyeaModel,
     permissionMode,
     setPermissionMode,
     pendingPermissionRequests,

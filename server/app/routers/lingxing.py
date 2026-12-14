@@ -11,6 +11,9 @@ review, human confirm) land in P3.
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -32,7 +35,7 @@ class ReadRequest(BaseModel):
 
 
 _AUTO_CONFIG_KEYS = [
-    "lingxing_auto_enabled", "lingxing_auto_weekday", "lingxing_auto_hour",
+    "lingxing_auto_enabled", "lingxing_auto_weekday", "lingxing_auto_hour", "lingxing_auto_minute",
     "lingxing_auto_report_days", "lingxing_auto_stores", "lingxing_auto_max_campaigns",
     "lingxing_max_change_pct",
 ]
@@ -44,7 +47,28 @@ class AutoConfigPatch(BaseModel):
 
 @router.get("/status")
 async def status() -> Dict[str, Any]:
-    return lx.status()
+    st = lx.status()
+    _maybe_probe_connection(st)
+    return st
+
+
+# 状态接口每 10 秒被轮一次，但它自己只读本地配置。连接结果要靠真的去换一次令牌才
+# 知道 —— 启动后还没人调过领星、或上次结果已经超过 10 分钟，就在后台补探一次，
+# 下一轮轮询就能拿到真实结果。不阻塞这一次请求。
+_PROBE_INTERVAL_S = 600
+_probe_task: "asyncio.Task | None" = None
+
+
+def _maybe_probe_connection(st: Dict[str, Any]) -> None:
+    global _probe_task
+    from app.services import lingxing_openapi as lo
+    if not (st.get("openapi_configured") and st.get("master_enabled")):
+        return
+    conn = st.get("connection") or {}
+    stale = conn.get("ok") is None or (time.time() - float(conn.get("checked_at") or 0)) > _PROBE_INTERVAL_S
+    if not stale or (_probe_task is not None and not _probe_task.done()):
+        return
+    _probe_task = asyncio.create_task(lo.check_connection())
 
 
 @router.post("/probe")
@@ -74,23 +98,92 @@ async def audit(limit: int = 100) -> Dict[str, Any]:
 
 
 @router.get("/optimizer/run")
-async def optimizer_run(sid: int, days: int = 0) -> Dict[str, Any]:
-    """Deterministic rule-engine candidates for one store (advisory).
-    Honors the configured target-ACOS-from-margin + conservative thresholds."""
+async def optimizer_run_legacy() -> Dict[str, Any]:
+    """Legacy synchronous entry — replaced by the background-job flow."""
+    raise HTTPException(status_code=410,
+                        detail="该接口已改为后台任务：POST /optimizer/run 启动，GET /optimizer/runs/{id} 轮询进度")
+
+
+@router.post("/optimizer/run")
+async def optimizer_run_start(sid: int, days: int = 0) -> Dict[str, Any]:
+    """Start one deterministic rule-engine run in the background (advisory).
+    Returns the run row immediately; poll ``/optimizer/runs/{id}`` for
+    progress + result. Honors target-ACOS-from-margin + conservative thresholds."""
     from app.services import lingxing_optimizer as lxopt
     if not lx.is_master_enabled():
         raise HTTPException(status_code=400, detail="领星集成未启用（总开关关闭）")
     if days:
         _hs.save({"lingxing_opt_window_days": max(7, min(days, 60))})
-    try:
-        return await lxopt.run_store(int(sid))
-    except lx.LingXingError as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
+    return lxopt.start_background_run(int(sid))
+
+
+@router.get("/optimizer/runs")
+async def optimizer_runs(sid: Optional[int] = None, limit: int = 20) -> Dict[str, Any]:
+    from app.services import lingxing_optimizer as lxopt
+    return {"runs": lxopt.list_opt_runs(sid=sid, limit=max(1, min(limit, 50)))}
+
+
+@router.get("/optimizer/runs/{run_id}")
+async def optimizer_run_detail(run_id: str) -> Dict[str, Any]:
+    from app.services import lingxing_optimizer as lxopt
+    run = lxopt.get_opt_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="未找到该优化运行")
+    return run
+
+
+@router.get("/optimizer/runs/{run_id}/findings")
+async def optimizer_run_findings(run_id: str) -> Dict[str, Any]:
+    """把这次运行的候选操作译成统一结论契约（core/findings）。
+
+    比 LLM 那条链路的结论"硬"一档：证据是接口取回来的真实指标，不是模型转述的。
+    同一个结论卡片、同一份带证据页的交付物，这边写的是「花费 820.50 USD /
+    点击 312 / 订单 0，取自 lingxing，近 30 天」。"""
+    from app.services import lingxing_findings as lxf
+    out = lxf.findings_for_run(run_id)
+    if out is None:
+        raise HTTPException(status_code=404, detail="未找到该优化运行")
+    return out
+
+
+@router.get("/optimizer/runs/{run_id}/deliverable")
+async def optimizer_run_deliverable(run_id: str, fmt: str = "xlsx"):
+    """导出成可以直接发给别人的交付物：结论 / 证据 / 说明 三页。"""
+    from fastapi.responses import FileResponse
+
+    from pathlib import Path
+
+    from app.core.config import settings
+    from app.services import deliverable, lingxing_findings as lxf
+    if fmt not in ("xlsx", "md"):
+        raise HTTPException(status_code=400, detail="fmt 只支持 xlsx 或 md")
+    findings = lxf.findings_for_run(run_id)
+    if findings is None:
+        raise HTTPException(status_code=404, detail="未找到该优化运行")
+
+    meta = {"job_id": run_id, "kind": "领星广告规则优化"}
+    out_dir = Path(settings.data_dir) / "lingxing" / "deliverables"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if fmt == "md":
+        path = out_dir / f"{run_id}.md"
+        path.write_text(deliverable.build_markdown(findings, meta), encoding="utf-8")
+        return FileResponse(path, media_type="text/markdown",
+                            filename=f"领星广告优化-{run_id}-结论.md")
+    path = deliverable.build_xlsx(out_dir / f"{run_id}.xlsx", findings, meta)
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename=f"领星广告优化-{run_id}-交付物.xlsx")
 
 
 @router.get("/dashboard")
 async def dashboard(sids: str = "", days: int = 7) -> Dict[str, Any]:
-    """广告数据大盘聚合（按店铺/活动/天）。sids 逗号分隔，空=全部店铺。"""
+    """广告数据大盘聚合（按店铺/活动/天）。sids 逗号分隔，空=全部店铺。
+
+    **UI 已不再使用**：驾驶舱的广告看板（/api/cockpit/ads）承接了这块，且是
+    它的超集。保留这条路由是因为 agent 工具 ``lingxing_dashboard`` 直接调它 ——
+    详见 services/lingxing_dashboard.py 的模块说明。
+    """
     from app.services import lingxing_dashboard as lxdash
     sid_list = [int(x) for x in sids.replace("，", ",").split(",") if x.strip().isdigit()] or None
     try:
@@ -157,6 +250,16 @@ class ConfirmRequest(BaseModel):
     dry_run: bool = False
 
 
+class BatchTickets(BaseModel):
+    payloads: list[Dict[str, Any]] = []
+
+
+class BatchAction(BaseModel):
+    action: str  # confirm | reject
+    ids: list[str] = []
+    dry_run: bool = False
+
+
 class ManualTicket(BaseModel):
     op_type: str
     sid: int
@@ -192,8 +295,8 @@ async def help_doc() -> Dict[str, Any]:
 async def review_providers() -> Dict[str, Any]:
     cfg = _hs.load()
     return {"available": lxo.available_providers(),
-            "review_providers": cfg.get("lingxing_review_providers") or "deepseek,apimart,deepseek",
-            "analysis_provider": cfg.get("lingxing_analysis_provider") or "deepseek",
+            "review_providers": cfg.get("lingxing_review_providers") or "ivyea-agent,ivyea-agent,ivyea-agent",
+            "analysis_provider": cfg.get("lingxing_analysis_provider") or "ivyea-agent",
             "personas": [p[0] for p in lxo._REVIEWERS],
             "rules_doc": _hs.get("lingxing_rules_doc") or "",
             "rules_doc_default": _hs._DEFAULTS.get("lingxing_rules_doc", "")}
@@ -208,6 +311,26 @@ async def operate_op_types() -> Dict[str, Any]:
 async def operate_manual(body: ManualTicket) -> Dict[str, Any]:
     try:
         return await lxo.create_manual_ticket(body.model_dump())
+    except lx.LingXingError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.post("/operate/batch-tickets")
+async def operate_batch_tickets(body: BatchTickets) -> Dict[str, Any]:
+    """Create tickets for a selected set of optimizer/advisory payloads.
+    Returns immediately; each ticket's review pipeline runs in the background."""
+    try:
+        return await lxo.create_tickets_batch(body.payloads)
+    except lx.LingXingError as e:
+        raise HTTPException(status_code=400, detail=str(e)) from e
+
+
+@router.post("/operate/tickets/batch")
+async def operate_tickets_batch(body: BatchAction) -> Dict[str, Any]:
+    """Confirm/reject a human-selected set of tickets (each still passes every
+    per-ticket gate; a real write failure stops the rest + trips the breaker)."""
+    try:
+        return await lxo.batch_tickets_action(body.action, body.ids, dry_run=body.dry_run)
     except lx.LingXingError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
 

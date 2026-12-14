@@ -1,0 +1,212 @@
+/* Shared white appearance for the operations and creative workspaces. */
+html:is([data-theme=light],[data-theme=apple]) {
+  color-scheme: light;
+  --bg: #f7f9f8;
+  --bg1: #ffffff;
+  --bg2: #ffffff;
+  --bg3: #f0f4f2;
+  --b: #e2e8e5;
+  --b2: #cbd6d0;
+  --brd: var(--b);
+  --t: #172b23;
+  --t2: #4d6257;
+  --t3: #6b7e73;
+  --acc: #137b5a;
+  --blue: #2563eb;
+  --amber: #a15f08;
+  --red: #c93838;
+  --purple: #7151bb;
+  --cyan: #087c8e;
+  --font: Inter, "Microsoft YaHei", system-ui, sans-serif;
+  --modern-panel: #ffffff;
+  --modern-panel-strong: #ffffff;
+  --modern-line: #e2e8e5;
+  --modern-shadow: 0 8px 24px rgba(25,52,38,.07);
+  --modern-shadow-soft: 0 2px 10px rgba(25,52,38,.035);
+  --grain-opacity: 0;
+  --warm-glow: transparent;
+  --bg-cover: #f7f9f8;
+}
+html:is([data-theme=light],[data-theme=apple]) body { background: var(--bg); }
+html:is([data-theme=light],[data-theme=apple]) body::before,
+html:is([data-theme=light],[data-theme=apple]) body::after,
+html:is([data-theme=light],[data-theme=apple]) .modern-fx,
+html:is([data-theme=light],[data-theme=apple]) .theme-picker::after { display: none; }
+
+html:is([data-theme=light],[data-theme=apple]) :is(.sb,.topbar) {
+  background: #fff;
+  border-color: var(--b);
+  box-shadow: none;
+  backdrop-filter: none;
+}
+html:is([data-theme=light],[data-theme=apple]) .topbar { position: relative; z-index: 40; }
+html:is([data-theme=light],[data-theme=apple]) :is(.sb-logo,.sb-bot) { border-color: var(--b); }
+html:is([data-theme=light],[data-theme=apple]) .content { background: var(--bg); }
+html:is([data-theme=light],[data-theme=apple]) .content::before { display: none; }
+html:is([data-theme=light],[data-theme=apple]) :is(.ni:hover,.sb-toggle:hover) { background: #f0f6f2; }
+html:is([data-theme=light],[data-theme=apple]) .ni.active {
+  background: #e7f3ec;
+  color: #106c4f;
+  box-shadow: none;
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.tbtn,.rbtn,.market-btn,.sb-toggle,.hs-save-btn,.hs-test-btn,.hs-refresh-btn,.sb-update-btn) {
+  background: #fff;
+  color: var(--t2);
+  border-color: var(--b);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.tbtn,.rbtn,.market-btn,.hs-test-btn,.hs-refresh-btn):hover {
+  background: #f0f7f3;
+  color: #106c4f;
+  border-color: #9fcbb5;
+  box-shadow: none;
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.btn-acc,.market-btn-submit,.hs-save-btn:hover:not(:disabled)),
+html:is([data-theme=light],[data-theme=apple]) button[style*="background: var(--acc)"],
+html:is([data-theme=light],[data-theme=apple]) button[style*="background-color: var(--acc)"] {
+  color: #fff !important;
+  background: var(--acc);
+  border-color: var(--acc);
+  box-shadow: none;
+}
+
+html:is([data-theme=light],[data-theme=apple]) :is(input,textarea,select,.inp,.ci,.hs-input,.market-query-input) {
+  color: var(--t) !important;
+  background: #fff !important;
+  border-color: var(--b2) !important;
+  box-shadow: none;
+}
+html:is([data-theme=light],[data-theme=apple]) :is(input,textarea)::placeholder { color: #87958d; }
+html:is([data-theme=light],[data-theme=apple]) :is(input,textarea,select):focus {
+  border-color: #79b79a !important;
+  box-shadow: 0 0 0 3px #137b5a12;
+}
+html:is([data-theme=light],[data-theme=apple]) input[type=checkbox] { accent-color: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) :is(input,textarea,select,button)[hidden] { display: none !important; }
+
+html:is([data-theme=light],[data-theme=apple]) :is(.card,.hs-section,.hs-health,.market-deep-panel,.skill-card,.market-report-body,.market-input-row,.home-tab-body,.pulse-card,.home-card,.agent-card,.imggen-card,.modal-card,.confirm-card,.tour-card,.onb-card,.qs-popover,.palette,.theme-picker,.market-history-drawer,.hs-autodetect-modal) {
+  background: #fff;
+  border-color: var(--b);
+  box-shadow: var(--modern-shadow-soft);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.card,.hs-section,.skill-card,.market-deep-panel):hover {
+  border-color: #bdd5c8;
+  box-shadow: var(--modern-shadow);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.home-topbar,.market-header,.image-spec-panel,.aplus-workbench-head,.aplus-slot-card,.patent-card,.patent-entry-card) {
+  background: #fff;
+  border-color: var(--b);
+  box-shadow: var(--modern-shadow-soft);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.market-report-toolbar,.patent-search-row,.patent-mode-switch,.isp-segment) {
+  background: #f7f9f8;
+  border-color: var(--b);
+  box-shadow: none;
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.modern-segmented,.market-mode-toggle,.home-tabs,[data-tour=listing-tabs]) {
+  background: #eef3ef;
+  border-color: var(--b);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.modern-segmented button.active,.market-mode-btn.active,.home-tab.active,.isp-segment button.active,.mkt-dd-item.active) {
+  background: #e1f0e7;
+  color: #106c4f;
+  box-shadow: none;
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.market-empty,.market-example-chip,.market-mkt-btn,.market-progress-bar,.patent-mode-switch button) {
+  background: #f2f6f3;
+  color: var(--t2);
+  border-color: var(--b);
+}
+html:is([data-theme=light],[data-theme=apple]) :is(.patent-chip,.patent-card-footer a,.patent-card-footer summary,.patent-raw summary) { color: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) .patent-owner { color: var(--t2); }
+html:is([data-theme=light],[data-theme=apple]) .patent-mode-switch button.active { background: var(--acc); color: #fff; }
+html:is([data-theme=light],[data-theme=apple]) :is(.patent-card-footer pre,.patent-raw pre,.chat-box,.chat-body) { background: #f7f9f8; }
+html:is([data-theme=light],[data-theme=apple]) :is(.modal-bd,.confirm-backdrop,.onb-backdrop,.hs-autodetect-modal-backdrop) { background: rgba(28,45,35,.24); }
+html:is([data-theme=light],[data-theme=apple]) :is(.tbl,table) th { color: var(--t2); background: #f5f8f6; border-color: var(--b); }
+html:is([data-theme=light],[data-theme=apple]) :is(.tbl,table) td { border-color: var(--b); }
+html:is([data-theme=light],[data-theme=apple]) :is(.tbl,table) tr:hover td { background: #f1f7f3; }
+
+/* Creative pages share the same white shell while retaining product artwork. */
+html:is([data-theme=light],[data-theme=apple]) #mark-studio { --ms-purple: var(--acc); --ms-line: var(--b); --ms-muted: var(--t3); background: var(--bg); }
+html:is([data-theme=light],[data-theme=apple]) #studio-tools { --st-accent: var(--acc); background: var(--bg); }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio .ms-main { background: var(--bg); }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio .ms-banner,
+html:is([data-theme=light],[data-theme=apple]) #studio-tools .st-banner { background: #fff; color: var(--t2); border-bottom: 1px solid var(--b); }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio .ms-banner button { background: #edf5ef; color: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio :is(.ms-brand,.ms-tabs>button.active,.ms-category.active),
+html:is([data-theme=light],[data-theme=apple]) #studio-tools :is(.st-brand,.st-category-tabs .active) { color: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio :is(.ms-brand-icon,.ms-primary),
+html:is([data-theme=light],[data-theme=apple]) #studio-tools :is(.st-brand b,.st-primary) { background: var(--acc); color: white; }
+html:is([data-theme=light],[data-theme=apple]) #mark-studio :is(.ms-nav.selected,.ms-kind button[aria-pressed=true]),
+html:is([data-theme=light],[data-theme=apple]) #studio-tools :is(.st-sidebar>a.active,.st-style-options button.active) { background: #e7f3ec; color: var(--acc); border-color: #bbd8c8; }
+html:is([data-theme=light],[data-theme=apple]) #studio-tools .st-tool-card:hover { border-color: #98c6ad; }
+html:is([data-theme=light],[data-theme=apple]) #studio-tools .st-model-placeholder { background: #edf5ef; color: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) .auth-page { background: #f7f9f8; }
+html:is([data-theme=light],[data-theme=apple]) .auth-symbol { background: var(--acc); }
+html:is([data-theme=light],[data-theme=apple]) #product-content { background: var(--bg); }
+
+/* Apple preset: neutral surfaces, system typography and a single blue accent. */
+html[data-theme=apple] {
+  --bg: #f5f5f7; --bg1: #fff; --bg2: #fff; --bg3: #eeeef2;
+  --b: #e5e5ea; --b2: #d2d2d7; --brd: var(--b);
+  --t: #1d1d1f; --t2: #515154; --t3: #6e6e73;
+  --acc: #007aff; --blue: #007aff; --amber: #a66300;
+  --red: #c9342d; --purple: #8944ab; --cyan: #007e9c;
+  --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Helvetica Neue", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --sans: var(--font); --r: 12px;
+  --modern-line: #e5e5ea;
+  --modern-shadow: 0 8px 28px rgba(0,0,0,.06);
+  --modern-shadow-soft: 0 2px 12px rgba(0,0,0,.035);
+}
+html[data-theme=apple] body { letter-spacing: -.012em; }
+html[data-theme=apple] .sb { background: #fbfbfd; }
+html[data-theme=apple] .topbar { background: rgba(255,255,255,.85); backdrop-filter: saturate(180%) blur(20px); }
+html[data-theme=apple] :is(.sb-logo-name,.home-title,.market-title) { color: var(--t); font-weight: 600; }
+html[data-theme=apple] :is(.ni.active,.modern-segmented button.active,.market-mode-btn.active,.home-tab.active,.isp-segment button.active,.mkt-dd-item.active) { background: #e8f1ff; color: #0066cc; box-shadow: none; }
+html[data-theme=apple] :is(.ni:hover,.sb-toggle:hover,.tbtn:hover,.rbtn:hover,.market-btn:hover,.hs-test-btn:hover,.hs-refresh-btn:hover) { background: #f0f4fa; color: #0066cc; border-color: #c8d8ed; }
+html[data-theme=apple] :is(.card,.hs-section,.hs-health,.home-topbar,.home-tab-body,.market-header,.market-input-row,.market-report-body,.patent-card,.imggen-card) { border-radius: 16px; }
+html[data-theme=apple] :is(.home-tabs,.market-mode-toggle,.modern-segmented) { background: #eeeef2; border-color: #e5e5ea; }
+html[data-theme=apple] :is(.market-empty,.market-example-chip,.market-mkt-btn,.market-progress-bar,.patent-mode-switch button) { background: #f5f5f7; color: var(--t2); }
+html[data-theme=apple] :is(input,textarea,select):focus { border-color: #007aff !important; box-shadow: 0 0 0 3px #007aff1f; }
+html[data-theme=apple] :is(.btn-acc,.market-btn-submit,.hs-save-btn:hover:not(:disabled)) { background: #007aff; color: #fff; font-weight: 600; }
+html[data-theme=apple] :is(.card,.hs-section,.skill-card,.market-deep-panel):hover { border-color: #d2d2d7; }
+html[data-theme=apple] .theme-picker { padding: 7px; border-radius: 14px; box-shadow: 0 12px 36px #00000016; }
+html[data-theme=apple] .theme-picker-card { padding: 6px 9px; border-radius: 7px; }
+html[data-theme=apple] .theme-picker-card.active { background: #e8f1ff; color: #0066cc; border-color: transparent; }
+
+html[data-theme=apple] :is(#mark-studio,#studio-tools,#product-content,.auth-page) { font-family: var(--font); color: var(--t); }
+html[data-theme=apple] #mark-studio { --ms-purple: #007aff; --ms-ink: #1d1d1f; --ms-muted: #6e6e73; }
+html[data-theme=apple] #studio-tools { --st-accent: #007aff; --st-text: #1d1d1f; }
+html[data-theme=apple] #product-content { --pc-accent: #007aff; --pc-ink: #1d1d1f; --pc-line: #e5e5ea; }
+html[data-theme=apple] :is(#mark-studio,#studio-tools,#product-content) :is(input,textarea,select) { color: #1d1d1f !important; border-color: #d2d2d7 !important; background: #fff !important; }
+html[data-theme=apple] :is(#mark-studio,#studio-tools,#product-content) :is(input,textarea,select):focus { border-color: #007aff !important; box-shadow: 0 0 0 3px #007aff1f; }
+html[data-theme=apple] #mark-studio .ms-brand>span,
+html[data-theme=apple] #product-content .pc-brand b { background: #007aff; color: #fff; }
+html[data-theme=apple] #mark-studio :is(.ms-nav.selected,.ms-kind button[aria-pressed=true]),
+html[data-theme=apple] #studio-tools :is(.st-sidebar>a.active,.st-style-options button.active),
+html[data-theme=apple] #product-content :is(.pc-projects button.active,.pc-steps>button.active,.pc-new) { background: #e8f1ff; color: #0066cc; border-color: #d3e3fa; }
+html[data-theme=apple] #mark-studio .ms-banner button,
+html[data-theme=apple] #studio-tools .st-model-placeholder { background: #edf4ff; color: #0066cc; }
+html[data-theme=apple] #studio-tools .st-tool-card:hover { border-color: #a4c5f2; }
+html[data-theme=apple] #product-content :is(.pc-header,.pc-sidebar) { background: #fff; border-color: #e5e5ea; }
+html[data-theme=apple] #product-content :is(.pc-eyebrow,.pc-section-title>span,.pc-heading-spark) { color: #6e6e73; }
+html[data-theme=apple] #product-content .pc-heading h1>span { color: #007aff; }
+html[data-theme=apple] #product-content :is(label,.pc-muted,.pc-heading p,.pc-return) { color: #6e6e73; }
+html[data-theme=apple] #product-content .pc-output-options label.selected { background: #f3f7ff; border-color: #bed5f4; }
+html[data-theme=apple] #product-content :is(.pc-tip,.pc-notice) { background: #edf4ff; color: #466282; }
+html[data-theme=apple] #product-content .pc-upload { background: #fbfbfd; border-color: #d2d2d7; color: #007aff; }
+html[data-theme=apple] #product-content .pc-shot-preview { background: #f5f5f7; border-color: #eeeef2; }
+html[data-theme=apple] #product-content .pc-shot-preview :is(div,strong,span) { color: #86868b; }
+html[data-theme=apple] #product-content .pc-steps>button.active>span { background: #007aff; }
+html[data-theme=apple] #product-content button.pc-primary:hover:not(:disabled) { background: #0071e3; }
+html[data-theme=apple] #product-content .pc-copy-module { background: #f5f5f7; border-color: #e5e5ea; }
+html[data-theme=apple] .auth-submit { background: #007aff; border-radius: 10px; }
+
+
+/* Compatibility for the retained Mark navigation with the v1.13 shell styles. */
+html[data-theme=apple] body {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei",sans-serif;}
+html[data-theme=apple] .app>.sb {height:100%;min-height:0;}
+html[data-theme=apple] .app>.sb>nav {min-height:0;overflow-y:auto;}
+html[data-theme=apple] .sb-bot {flex-shrink:0;border-top:1px solid var(--b);padding:10px 12px;font-size:11px;}
+html[data-theme=apple] .sb-status {display:flex;align-items:center;gap:7px;}
+html[data-theme=apple] .sb-version-wrap {flex:1;}
+html[data-theme=apple] .sb-bot .sb-update-btn {border:1px solid var(--b);border-radius:8px;padding:4px 7px;background:#fff;color:#007aff;}

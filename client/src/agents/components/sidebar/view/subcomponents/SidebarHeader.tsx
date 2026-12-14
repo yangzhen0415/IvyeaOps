@@ -63,7 +63,7 @@ export default function SidebarHeader({
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold tracking-tight text-foreground">Agent</span>
+            <span className="text-sm font-semibold tracking-tight text-foreground">外部智能体</span>
           </div>
           <div className="flex flex-shrink-0 items-center gap-0.5">
             <Button
@@ -163,7 +163,7 @@ export default function SidebarHeader({
                 <kbd
                   aria-hidden
                   title={t('tooltips.openCommandPalette')}
-                  className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground md:inline-flex"
+                  className="pointer-events-none absolute right-2.5 top-1/2 hidden -translate-y-1/2 items-center gap-0.5 rounded border border-border/60 bg-muted/40 px-1.5 py-0.5 font-mono text-[length:var(--fs-10)] text-muted-foreground md:inline-flex"
                 >
                   {MOD_KEY}
                   <span>K</span>
@@ -185,7 +185,7 @@ export default function SidebarHeader({
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <Terminal className="h-4 w-4 text-primary" />
-            <span className="text-sm font-semibold tracking-tight text-foreground">Agent</span>
+            <span className="text-sm font-semibold tracking-tight text-foreground">外部智能体</span>
           </div>
           <div className="flex flex-shrink-0 gap-1.5">
             <button

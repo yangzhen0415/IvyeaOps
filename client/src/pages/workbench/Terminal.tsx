@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 const ANSI_RE = /(\x9B|\x1B\[)[0-?]*[ -/]*[@-~]|\x1B(?:[^[\]]|\][^\x07\x1B]*(?:\x07|\x1B\\))/g;
 function stripAnsi(s: string): string {
@@ -11,19 +12,11 @@ import {
   LiveSnapshot,
   TerminalHistoryItem,
   TerminalSession,
-  captureLegacySnapshot,
-  captureLiveSnapshot,
-  clearLegacySnapshots,
-  clearLiveSnapshots,
   closeTerminalSession,
   createTerminalSession,
   deleteTerminalSession,
-  getLegacySnapshot,
   getLegacyTtydStatus,
-  getLiveSnapshot,
   getTerminalHistory,
-  listLegacySnapshots,
-  listLiveSnapshots,
   listTerminalSessions,
   startLegacyTtyd,
   stopLegacyTtyd,
@@ -33,6 +26,11 @@ import TerminalLivePane from "../../components/TerminalLivePane";
 import TerminalToolbar from "../../components/TerminalToolbar";
 import { useConfirm } from "../../components/ConfirmDialog";
 import { getSettings } from "../../api/settings";
+import { errText } from "../../lib/errText";
+import { TopbarActions } from "../../lib/uiSlots";
+import { useLocation } from "react-router-dom";
+import Icon from "../../components/Icon";
+import { Button, Switch } from "../../components/ds";
 
 const LEGACY_SESSION_ID = "__legacy_ttyd__";
 const STORAGE_KEY = "ivyea-ops-terminal-current-session";
@@ -47,13 +45,18 @@ function fmtBytes(n: number) {
   return `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
+/**
+ * 终端标题是后端按「MM-DD HH:mm」生成的，这里原来用 toLocaleString()，于是同一个
+ * 时间在一行里出现两种写法（「08-09 23:32」和「8/9/2026, 8:32:45 AM」，英文系统上
+ * 还是 12 小时制）。统一成同一种：今年省略年份，24 小时制。
+ */
 function fmtTime(v?: string | null) {
   if (!v) return "-";
-  try {
-    return new Date(v).toLocaleString();
-  } catch {
-    return v;
-  }
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return v;
+  const p = (n: number) => String(n).padStart(2, "0");
+  const md = `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+  return d.getFullYear() === new Date().getFullYear() ? md : `${d.getFullYear()}-${md}`;
 }
 
 function mergeHistory(prev: TerminalHistoryItem[], incoming: TerminalHistoryItem[]) {
@@ -71,265 +74,8 @@ function isMeaningfulInput(content: string): boolean {
   return normalizeHistoryText(content).trim().length > 0;
 }
 
-// Generic 3-slot snapshot panel. Backend keeps at most three rows per
-// session (当前 / 上一个 / 之前). The two callers (legacy ttyd main
-// terminal and per-session live PTY) supply their own adapter functions.
-type SnapshotItem = {
-  id: number;
-  ts: string;
-  size: number;
-  role?: "snap_curr" | "snap_prev" | "snap_before";
-  label?: string;
-  source?: string;  // legacy holdover; kept for older payloads
-};
-
-type SnapshotAdapter = {
-  list: () => Promise<{ items: SnapshotItem[]; total: number }>;
-  getContent: (id: number) => Promise<string>;
-  capture: () => Promise<{ ok: boolean; skipped?: boolean; reason?: string; id?: number; error?: string }>;
-  clearAll: () => Promise<void>;
-  introText: React.ReactNode;
-};
-
-function SnapshotPanel({ visible, adapter, refreshKey }: {
-  visible: boolean;
-  adapter: SnapshotAdapter;
-  refreshKey?: string;  // bumps to force reload when the adapter target changes
-}) {
-  const [items, setItems] = useState<SnapshotItem[]>([]);
-  const [total, setTotal] = useState(0);
-  const [selectedId, setSelectedId] = useState<number | null>(null);
-  const [content, setContent] = useState<string>("");
-  const [contentLoading, setContentLoading] = useState(false);
-  const [listLoading, setListLoading] = useState(false);
-  const [capturing, setCapturing] = useState(false);
-  const [msg, setMsg] = useState<string>("");
-
-  const refresh = useCallback(async () => {
-    setListLoading(true);
-    try {
-      const data = await adapter.list();
-      setItems(data.items);
-      setTotal(data.total);
-      // Use functional update so we always read the latest selectedId, not a
-      // stale closure value from when the polling interval was created.
-      setSelectedId((prev) => {
-        if (prev === null) return data.items[0]?.id ?? null;  // first load
-        const stillExists = data.items.some((s) => s.id === prev);
-        return stillExists ? prev : (data.items[0]?.id ?? null);
-      });
-    } catch (e: any) {
-      setMsg(e?.response?.data?.detail || "加载快照列表失败");
-      setTimeout(() => setMsg(""), 3000);
-    } finally {
-      setListLoading(false);
-    }
-  }, [adapter]);
-
-  const handleClear = async () => {
-    if (!confirm("确定清空全部 3 张快照（当前 / 上一个 / 之前）？此操作不可撤销。")) return;
-    try {
-      await adapter.clearAll();
-      setSelectedId(null);
-      await refresh();
-    } catch (e: any) {
-      setMsg(e?.response?.data?.detail || "清空失败");
-      setTimeout(() => setMsg(""), 3000);
-    }
-  };
-
-  // Reset when target changes (e.g. switching between live sessions).
-  useEffect(() => {
-    setItems([]);
-    setSelectedId(null);
-    setContent("");
-  }, [refreshKey]);
-
-  // Initial load + polling while panel is visible.
-  useEffect(() => {
-    if (!visible) return;
-    refresh();
-    const t = window.setInterval(refresh, LEGACY_SNAPSHOT_REFRESH_MS);
-    return () => window.clearInterval(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, refreshKey]);
-
-  // Load full content for the selected snapshot.
-  useEffect(() => {
-    if (!visible || selectedId == null) {
-      setContent("");
-      return;
-    }
-    let cancelled = false;
-    setContentLoading(true);
-    adapter.getContent(selectedId)
-      .then((c) => { if (!cancelled) setContent(c || ""); })
-      .catch(() => { if (!cancelled) setContent(""); })
-      .finally(() => { if (!cancelled) setContentLoading(false); });
-    return () => { cancelled = true; };
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, selectedId, refreshKey]);
-
-  const handleCapture = async () => {
-    setCapturing(true);
-    setMsg("");
-    try {
-      const res = await adapter.capture();
-      if (res.error) {
-        setMsg(res.error);
-      } else if (res.skipped) {
-        setMsg("画面与上次保存一致，已跳过");
-      } else if (res.ok) {
-        setMsg(res.id ? `已保存 #${res.id}` : "已保存");
-      }
-      await refresh();
-    } catch (e: any) {
-      setMsg(e?.response?.data?.detail || "保存失败");
-    } finally {
-      setCapturing(false);
-      setTimeout(() => setMsg(""), 3000);
-    }
-  };
-
-  const selected = items.find((s) => s.id === selectedId) || null;
-
-  // Display order: 当前 → 上一个 → 之前 (backend already returns in this order)
-  return (
-    <div className="legacy-snapshot-panel">
-      <div className="terminal-history-meta">{adapter.introText}</div>
-      <div className="legacy-snapshot-toolbar">
-        <button className="tbtn" onClick={handleCapture} disabled={capturing}>
-          {capturing ? "保存中…" : "📷 立即保存"}
-        </button>
-        <button className="tbtn" onClick={refresh} disabled={listLoading}>
-          {listLoading ? "刷新中…" : "↻ 刷新"}
-        </button>
-        <button
-          className="tbtn"
-          onClick={handleClear}
-          disabled={items.length === 0}
-          style={{ marginLeft: "auto", color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}
-          title="清空全部 3 张快照"
-        >🗑 清空</button>
-      </div>
-      {msg && <div className="legacy-snapshot-msg">{msg}</div>}
-
-      {/* Top half: fixed 3-row list */}
-      <div className="legacy-snapshot-list">
-        {listLoading && items.length === 0 ? (
-          <div className="terminal-empty">快照加载中…</div>
-        ) : items.length === 0 ? (
-          <div className="terminal-empty">还没有快照。点「立即保存」抓第一张。</div>
-        ) : items.map((s) => {
-          const label = s.label
-            || (s.role === "snap_curr" ? "当前"
-              : s.role === "snap_prev" ? "上一个"
-              : s.role === "snap_before" ? "之前" : "");
-          return (
-            <div
-              key={s.id}
-              onClick={() => setSelectedId(s.id)}
-              className={`legacy-snapshot-row${s.id === selectedId ? " active" : ""}`}
-            >
-              {label && (
-                <span className={`legacy-snapshot-slot slot-${s.role}`}>{label}</span>
-              )}
-              <span className="legacy-snapshot-ts">{fmtTime(s.ts)}</span>
-              <span className="legacy-snapshot-size">{fmtBytes(s.size)}</span>
-            </div>
-          );
-        })}
-      </div>
-
-      {/* Bottom half: selected snapshot content viewer */}
-      <div className="legacy-snapshot-viewer">
-        {selected ? (
-          <>
-            <div className="legacy-snapshot-viewer-head">
-              <span>{selected.label || `快照 #${selected.id}`}</span>
-              <span>{fmtBytes(selected.size)}</span>
-              <span>{fmtTime(selected.ts)}</span>
-            </div>
-            <div className="legacy-snapshot-viewer-body">
-              {contentLoading ? (
-                <div className="terminal-empty" style={{ padding: 12 }}>加载内容中…</div>
-              ) : content ? (
-                <pre>{content}</pre>
-              ) : (
-                <div className="terminal-empty" style={{ padding: 12 }}>该快照内容为空</div>
-              )}
-            </div>
-          </>
-        ) : (
-          <div className="terminal-empty" style={{ padding: 20 }}>从上方列表选一张快照查看内容</div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// Wrapper: main-terminal (legacy tmux) snapshot view. Backend keeps at most
-// 3 snapshots per the rolling window (当前 / 上一个 / 之前).
-function LegacySnapshotPanel({ visible }: { visible: boolean }) {
-  const adapter = useMemo<SnapshotAdapter>(() => ({
-    list: async () => {
-      const r = await listLegacySnapshots(LEGACY_SNAPSHOT_LIST_LIMIT, 0);
-      const items: SnapshotItem[] = r.sessions.map((s: LegacySnapshot) => ({
-        id: s.id, ts: s.ts, size: s.size,
-        role: s.role || (
-          s.source === "snap_curr" ? "snap_curr"
-          : s.source === "snap_prev" ? "snap_prev"
-          : s.source === "snap_before" ? "snap_before" : undefined
-        ),
-        label: s.label,
-      }));
-      return { items, total: r.total };
-    },
-    getContent: async (id) => (await getLegacySnapshot(id)).content || "",
-    capture: async () => {
-      const r = await captureLegacySnapshot("");
-      return { ok: r.ok, skipped: r.skipped, reason: r.reason, id: r.id };
-    },
-    clearAll: async () => { await clearLegacySnapshots(); },
-    introText: (
-      <>
-        主终端每 5 分钟抓一次 tmux 画面到快照，<strong>固定保留 3 张</strong>：当前 / 上一个 / 之前。
-        新快照来时，旧的「上一个」会被合并到「之前」（带时间分隔符，单条上限 5MB）。点「立即保存」可立刻抓一张。
-      </>
-    ),
-  }), []);
-  return <SnapshotPanel visible={visible} adapter={adapter} refreshKey="legacy" />;
-}
-
-// Wrapper: per-session live PTY snapshot view. Same 3-slot rolling model
-// as the main terminal. Each snapshot is the ANSI-stripped ring buffer
-// (~500 lines of recent activity), so AI CLI / TUI output is preserved.
-function LiveSnapshotPanel({ visible, sessionId }: { visible: boolean; sessionId: string }) {
-  const adapter = useMemo<SnapshotAdapter>(() => ({
-    list: async () => {
-      const r = await listLiveSnapshots(sessionId, LEGACY_SNAPSHOT_LIST_LIMIT, 0);
-      const items: SnapshotItem[] = r.snapshots.map((s: LiveSnapshot) => ({
-        id: s.id, ts: s.ts, size: s.size,
-        role: s.role, label: s.label,
-      }));
-      return { items, total: r.total };
-    },
-    getContent: async (id) => (await getLiveSnapshot(sessionId, id)).content || "",
-    capture: async () => {
-      const r = await captureLiveSnapshot(sessionId);
-      return { ok: r.ok, skipped: r.skipped, reason: r.reason, id: r.id, error: r.error };
-    },
-    clearAll: async () => { await clearLiveSnapshots(sessionId); },
-    introText: (
-      <>
-        每 5 分钟自动抓该终端的近 ~500 行输出（含 AI CLI / TUI 实时内容），<strong>固定保留 3 张</strong>：当前 / 上一个 / 之前。
-        新快照来时旧的「上一个」自动合并到「之前」。终端删除时所有快照会一并清除。
-      </>
-    ),
-  }), [sessionId]);
-  return <SnapshotPanel visible={visible} adapter={adapter} refreshKey={`live-${sessionId}`} />;
-}
-
+// 「会话内容快照」已移除（2026-08-17）：终端会话的留存归「外部智能体」板块管，
+// 这里再存一份 tmux 面板截图既重复又没人看。后台每 5 分钟一次的自动采集也一并停了。
 function buildTranscript(history: TerminalHistoryItem[]): string {
   const chunks: string[] = [];
   for (const item of history) {
@@ -362,8 +108,14 @@ export default function Terminal() {
   const [currentId, setCurrentId] = useState<string | null>(null);
   const [history, setHistory] = useState<TerminalHistoryItem[]>([]);
   const [historyTotal, setHistoryTotal] = useState(0);
-  const [showHistory, setShowHistory] = useState(true);
+  // 终端是**常驻挂载**的板块：切走只是隐藏，组件还活着。而 portal 出去的内容不受
+  // 那个隐藏样式管 —— 不显式判断"当前是不是这一页"，你在任务台也会看到终端的按钮
+  // 挂在顶栏上、终端列表占着侧栏。
+  const isActiveBoard = useLocation().pathname === "/terminal";
   const [showSessionList, setShowSessionList] = useState(true);
+  const [listOpen, setListOpen] = useState(false);   // 顶栏的终端选择器下拉
+  const pickerBtnRef = useRef<HTMLButtonElement>(null);
+  const [pickerRect, setPickerRect] = useState<{ bottom: number; left: number } | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [showMobileActionSheet, setShowMobileActionSheet] = useState(false);
   const [isMobileLayout, setIsMobileLayout] = useState(false);
@@ -393,7 +145,6 @@ export default function Terminal() {
   const closeMobileSheets = useCallback(() => {
     setShowMobileActionSheet(false);
     setShowSessionList(false);
-    setShowHistory(false);
   }, []);
 
   const syncSessions = useCallback(async (preferredId?: string | null) => {
@@ -483,7 +234,6 @@ export default function Terminal() {
         closeMobileSheets();
       } else {
         setShowSessionList(true);
-        setShowHistory(true);
         setShowMobileActionSheet(false);
       }
     };
@@ -545,7 +295,7 @@ export default function Terminal() {
         }
         await loadLegacyStatus();
       } catch (e: any) {
-        if (!cancelled) setError(e?.response?.data?.detail || e?.message || "终端会话加载失败");
+        if (!cancelled) setError(errText(e, "终端会话加载失败"));
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -597,7 +347,7 @@ export default function Terminal() {
       await syncSessions(created.id);
       await loadHistory(created.id);
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || "创建终端失败");
+      alert(errText(e, "创建终端失败"));
     } finally {
       setCreating(false);
     }
@@ -611,7 +361,7 @@ export default function Terminal() {
       const updated = await updateTerminalSession(current.id, { title });
       setSessions((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || "修改标题失败");
+      alert(errText(e, "修改标题失败"));
     }
   }
 
@@ -630,7 +380,7 @@ export default function Terminal() {
       await syncSessions(current.id);
       await loadHistory(current.id);
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || "关闭终端失败");
+      alert(errText(e, "关闭终端失败"));
     }
   }
 
@@ -667,7 +417,7 @@ export default function Terminal() {
         await loadHistory(created.id);
       }
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || "删除终端失败");
+      alert(errText(e, "删除终端失败"));
     }
   }
 
@@ -682,7 +432,7 @@ export default function Terminal() {
         setHistoryTotal(0);
       }
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || (nextArchived ? "归档失败" : "取消归档失败"));
+      alert(errText(e, nextArchived ? "归档失败" : "取消归档失败"));
     }
   }
 
@@ -693,7 +443,7 @@ export default function Terminal() {
     try {
       await loadHistory(current.id, firstSeq);
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || "加载更早历史失败");
+      alert(errText(e, "加载更早历史失败"));
     }
   }
 
@@ -703,7 +453,7 @@ export default function Terminal() {
       const data = action === "start" ? await startLegacyTtyd() : await stopLegacyTtyd();
       setTtydStatus(data);
     } catch (e: any) {
-      alert(e?.response?.data?.detail || e?.message || (action === "start" ? "启动主终端失败" : "停止主终端失败"));
+      alert(errText(e, action === "start" ? "启动主终端失败" : "停止主终端失败"));
     } finally {
       setTtydBusy(false);
     }
@@ -729,6 +479,58 @@ export default function Terminal() {
     return normalizeHistoryText(item.content).trim().length > 0;
   }).length;
 
+  // 终端列表的内容只写一份：桌面走顶栏下拉，移动端走底部抽屉。
+  const terminalList = (
+    <div className="terminal-session-scroll">
+      <div
+        className={`terminal-session-item${activeIsLegacy ? " active" : ""}`}
+        onClick={() => {
+          setCurrentId(LEGACY_SESSION_ID);
+          localStorage.setItem(STORAGE_KEY, LEGACY_SESSION_ID);
+          if (isMobileLayout) setShowSessionList(false);
+        }}
+        style={{ cursor: "pointer" }}
+      >
+        {/* 一行就够：状态点 + 名字 + 状态词。
+            原来这张卡有 177px：状态徽标下面又写一遍「服务 active / running」、
+            一段每次都一样的固定说明、外加三个和主区头部重复的按钮。
+            选中某个终端后，它的操作在主区头部（新窗打开/启动/停止服务），
+            列表只负责"有哪些、哪个在跑、切到哪个"。 */}
+        <span className={`term-dot ${ttydStatus?.active ? "live" : "closed"}`} />
+        <span className="terminal-session-name" title="长期常驻的 tmux 主会话，多设备复用同一画面">主终端</span>
+        <span className={`terminal-session-state ${ttydStatus?.active ? "live" : "closed"}`}>
+          {ttydStatus?.active ? "运行中" : "已停止"}
+        </span>
+      </div>
+  
+      {sessions.map((session) => (
+        <button
+          key={session.id}
+          className={`terminal-session-item${session.id === currentId ? " active" : ""}`}
+          onClick={() => {
+            setCurrentId(session.id);
+            localStorage.setItem(STORAGE_KEY, session.id);
+            if (isMobileLayout) setShowSessionList(false);
+          }}
+        >
+          {/* 同上：一行。工作目录几乎永远是 /root、最后一条输出多半是
+              「[terminal closed] reason=shutdown」、更新时间占一整行 ——
+              这三样都进 title，需要时悬停能看到，不占版面。 */}
+          <span className={`term-dot ${session.archived ? "closed" : session.status}`} />
+          <span className="terminal-session-name"
+                title={`${session.workdir || "/root"}\n${session.last_preview || "暂无历史"}\n更新于 ${fmtTime(session.updated_at)}`}>
+            {session.title}
+          </span>
+          <span className={`terminal-session-state ${session.status}`}>
+            {session.archived ? "已归档"
+              : session.status === "live" ? "运行中"
+              : session.status === "idle" ? "空闲" : "已停止"}
+          </span>
+        </button>
+      ))}
+    </div>
+  );
+
   return (
     <div className={`terminal-workbench-page${isMobileLayout ? " terminal-workbench-mobile" : ""}`}>
       {isMobileLayout ? (
@@ -738,8 +540,7 @@ export default function Terminal() {
             className={`tbtn terminal-unified-chip${showSessionList ? " active" : ""}`}
             onClick={() => {
               setShowMobileActionSheet(false);
-              setShowHistory(false);
-              setShowSessionList((prev) => !prev);
+                        setShowSessionList((prev) => !prev);
             }}
           >
             ≡
@@ -750,22 +551,12 @@ export default function Terminal() {
             </span>
             <span className="terminal-unified-session-state">
               {activeIsLegacy
-                ? (ttydStatus?.active ? "shared" : "stopped")
+                ? (ttydStatus?.active ? "运行中 · 多设备共用" : "已停止")
                 : current
-                  ? (current.archived ? "archived" : current.status)
-                  : "idle"}
+                  ? (current.archived ? "已归档" : current.status === "live" ? "运行中" : current.status === "idle" ? "空闲" : "已停止")
+                  : "未选择"}
             </span>
           </div>
-          <button
-            className={`tbtn terminal-unified-chip${showHistory ? " active" : ""}`}
-            onClick={() => {
-              setShowMobileActionSheet(false);
-              setShowSessionList(false);
-              setShowHistory((prev) => !prev);
-            }}
-          >
-            内容
-          </button>
           <button className="tbtn terminal-unified-chip" onClick={handleCreate} disabled={creating}>
             +
           </button>
@@ -773,8 +564,7 @@ export default function Terminal() {
             className={`tbtn terminal-unified-chip${showMobileActionSheet ? " active" : ""}`}
             onClick={() => {
               setShowSessionList(false);
-              setShowHistory(false);
-              setShowMobileActionSheet((prev) => !prev);
+                        setShowMobileActionSheet((prev) => !prev);
             }}
           >
             ⋯
@@ -782,34 +572,56 @@ export default function Terminal() {
           <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleUpload} />
         </div>
       ) : (
-        /* Desktop: full page title */
-        <div className="ptitle terminal-page-title">
-          <span>/ 服务器终端 · 多终端工作台</span>
-          <span className="terminal-page-actions">
-            <span className="terminal-page-count" style={{ color: "var(--t3)" }}>
-              {loading ? "加载中..." : `${sessions.length} 个终端${showArchived ? "（含归档）" : ""}`}
+        /* 桌面：这一页的动作**挂进顶栏**（lib/uiSlots）。
+           以前这里自己画一行标题栏，把"服务器终端"这个名字在顶栏下面再写一遍，
+           白占 44px；而顶栏那一行只有六个字，空着。 */
+        <TopbarActions active={isActiveBoard}>
+          <span className="tb-actions tmx-tb">
+            {/* 终端列表收进这个下拉 —— 它是"切换到哪个终端"用的，一天点几次，
+                却常年占着一整列。按钮上显示当前终端，不用打开也知道自己在哪。 */}
+            <span className="term-picker">
+              <button
+                ref={pickerBtnRef}
+                className={"dsx-btn sm tmx-picker" + (listOpen ? " on" : "")}
+                onClick={() => {
+                  const r = pickerBtnRef.current?.getBoundingClientRect();
+                  setPickerRect(r ? { bottom: r.bottom, left: r.left } : null);
+                  setListOpen((v) => !v);
+                }}
+                title="切换终端"
+              >
+                <Icon name="terminal" size={14} />
+                <span className="tmx-picker-name">{activeIsLegacy ? "主终端" : current?.title || "未选择"}</span>
+                <span className="tmx-picker-n dsx-num">{loading ? "…" : sessions.length + 1}</span>
+                <Icon name="chev-down" size={13} />
+              </button>
+              {/* **必须 portal 到 body。** 这个按钮挂在顶栏的插槽里，而顶栏只有 40px 高、
+                  .tb-actions 上还有 overflow-x:auto（一轴 auto 另一轴也会变成 auto），
+                  绝对定位的菜单会被整块裁掉 —— DOM 里查得到，屏幕上一片空白。 */}
+              {listOpen && pickerRect && createPortal(
+                <>
+                  <div className="term-picker-backdrop" onClick={() => setListOpen(false)} />
+                  <div
+                    className="term-picker-menu"
+                    style={{ top: pickerRect.bottom + 6, left: pickerRect.left }}
+                    onClick={() => setListOpen(false)}
+                  >
+                    {terminalList}
+                  </div>
+                </>,
+                document.body,
+              )}
             </span>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 10, color: "var(--t3)", cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={showArchived}
-                onChange={(e) => setShowArchived(e.target.checked)}
-                style={{ accentColor: "var(--acc)" }}
-              />
-              显示已归档
+            <label className="tmx-arch" title="列表里也列出已归档的终端">
+              <Switch checked={showArchived} onChange={setShowArchived} />显示已归档
             </label>
-            <button className="tbtn" onClick={() => syncSessions(currentId).catch(() => void 0)}>刷新</button>
-            <button className="tbtn" onClick={handleCreate} disabled={creating}>+ 开启新终端</button>
-            <button className="tbtn" onClick={() => setShowSessionList((v) => !v)}>
-              {showSessionList ? "隐藏终端列表" : "显示终端列表"}
-            </button>
-            <button className="tbtn" onClick={() => setShowHistory((v) => !v)}>
-              {showHistory ? "隐藏会话内容" : "显示会话内容"}
-            </button>
-            <button className="tbtn" onClick={() => fileRef.current?.click()}>📷 上传图片</button>
+            <span className="tmx-sep" />
+            <Button size="sm" kind="ghost" icon="regenerate" onClick={() => syncSessions(currentId).catch(() => void 0)}>刷新</Button>
+            <Button size="sm" kind="ghost" icon="attach" onClick={() => fileRef.current?.click()} title="上传一张图片到服务器，拿到路径贴进终端">上传图片</Button>
+            <Button size="sm" kind="primary" icon="plus" onClick={handleCreate} disabled={creating}>新终端</Button>
             <input ref={fileRef} type="file" accept="image/*" style={{ display: "none" }} onChange={handleUpload} />
           </span>
-        </div>
+        </TopbarActions>
       )}
       {isMobileLayout && showMobileActionSheet && (
         <>
@@ -878,7 +690,7 @@ export default function Terminal() {
         >
           <span>✅ 已上传：</span>
           <code>{uploadedPath}</code>
-          <span style={{ fontSize: 9, color: "var(--t3)" }}>（点击复制）</span>
+          <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)" }}>（点击复制）</span>
           <button className="th-del" onClick={(e) => { e.stopPropagation(); setUploadedPath(null); }}>✕</button>
         </div>
       )}
@@ -886,102 +698,48 @@ export default function Terminal() {
       {error ? (
         <div className="card" style={{ color: "var(--red)", lineHeight: 1.8 }}>{error}</div>
       ) : (
-        <div className="terminal-workbench">
-          {showSessionList && (
+        // 终端列表就在这一页里，**不进主侧边栏** —— 主侧边栏是全局导航，让它在不同
+        // 板块下变成不同东西，全局导航就不再是全局的了。列表项已压成一行，这一列很窄。
+        <div className="terminal-workbench terminal-workbench-solo">
+          {/* 移动端保留底部抽屉；桌面版这个列表已经收进顶栏的汉堡下拉，
+              页面里不再占一列。 */}
+          {isMobileLayout && showSessionList && (
             <>
-              {isMobileLayout && <div className="terminal-sheet-backdrop" onClick={() => setShowSessionList(false)} />}
-              <aside className={`terminal-session-list card${isMobileLayout ? " terminal-mobile-sheet terminal-mobile-sheet-list" : ""}`}>
-              <div className="terminal-section-title">终端列表</div>
-              <div className="terminal-session-scroll">
-                <div
-                  className={`terminal-session-item${activeIsLegacy ? " active" : ""}`}
-                  onClick={() => {
-                    setCurrentId(LEGACY_SESSION_ID);
-                    localStorage.setItem(STORAGE_KEY, LEGACY_SESSION_ID);
-                    if (isMobileLayout) setShowSessionList(false);
-                  }}
-                  style={{ cursor: "pointer" }}
-                >
-                  <div className="terminal-session-item-top">
-                    <span className="terminal-session-name">主终端</span>
-                    <span className={`terminal-session-state ${ttydStatus?.active ? "live" : "closed"}`}>
-                      {ttydStatus?.active ? "运行中" : "已停止"}
-                    </span>
-                  </div>
-                  <div className="terminal-session-meta">{ttydStatus ? `服务 ${ttydStatus.status} / ${ttydStatus.substate}` : "读取状态中..."}</div>
-                  <div className="terminal-session-preview">长期常驻的 tmux 主会话，多设备复用同一画面；其它入口为临时多终端。</div>
-                  <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button className="tbtn" onClick={(e) => { e.stopPropagation(); window.open(ttydStatus?.url || externalTtydUrl, "_blank", "noopener,noreferrer"); }}>
-                      新窗打开
-                    </button>
-                    <button
-                      className="tbtn"
-                      disabled={ttydBusy || !!ttydStatus?.active}
-                      onClick={(e) => { e.stopPropagation(); handleLegacyAction("start").catch(() => void 0); }}
-                    >
-                      启动
-                    </button>
-                    <button
-                      className="tbtn"
-                      disabled={ttydBusy || !ttydStatus?.active}
-                      onClick={(e) => { e.stopPropagation(); handleLegacyAction("stop").catch(() => void 0); }}
-                      style={{ color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}
-                    >
-                      关闭
-                    </button>
-                  </div>
-                </div>
-
-                {sessions.map((session) => (
-                  <button
-                    key={session.id}
-                    className={`terminal-session-item${session.id === currentId ? " active" : ""}`}
-                    onClick={() => {
-                      setCurrentId(session.id);
-                      localStorage.setItem(STORAGE_KEY, session.id);
-                      if (isMobileLayout) setShowSessionList(false);
-                    }}
-                  >
-                    <div className="terminal-session-item-top">
-                      <span className="terminal-session-name">{session.title}</span>
-                      <span className={`terminal-session-state ${session.status}`}>{session.archived ? "archived" : session.status}</span>
-                    </div>
-                    <div className="terminal-session-meta">{session.workdir || "/root"}</div>
-                    <div className="terminal-session-preview">{session.last_preview || "暂无历史"}</div>
-                    <div className="terminal-session-meta">更新于 {fmtTime(session.updated_at)}</div>
-                  </button>
-                ))}
-              </div>
-            </aside>
+              <div className="terminal-sheet-backdrop" onClick={() => setShowSessionList(false)} />
+              <aside className="terminal-session-list card terminal-mobile-sheet terminal-mobile-sheet-list">
+                <div className="terminal-section-title">终端列表</div>
+                {terminalList}
+              </aside>
             </>
           )}
-
+  
           <section className="terminal-main card">
             <div className={`terminal-main-toolbar${isMobileLayout ? " terminal-main-toolbar-mobile-hidden" : ""}`}>
               <div>
+                <span className={`term-dot ${activeIsLegacy ? (ttydStatus?.active ? "live" : "closed") : current ? (current.archived ? "closed" : current.status) : "closed"}`} />
                 <div className="terminal-current-title">{activeIsLegacy ? "主终端" : current?.title || "未选择终端"}</div>
                 <div className="terminal-current-meta">
                   {activeIsLegacy
                     ? `状态 ${ttydStatus?.status || "unknown"} · ${ttydStatus?.substate || "-"}`
                     : current
-                      ? `状态 ${current.archived ? "archived" : current.status} · 创建于 ${fmtTime(current.created_at)}`
+                      ? `${current.archived ? "已归档" : current.status === "live" ? "运行中" : current.status === "idle" ? "空闲" : "已停止"} · 创建于 ${fmtTime(current.created_at)}`
                       : "请选择左侧终端"}
                 </div>
               </div>
               <div className="terminal-inline-actions">
                 {activeIsLegacy ? (
                   <>
-                    <button className="tbtn" onClick={() => loadLegacyStatus().catch(() => void 0)}>刷新状态</button>
-                    <button className="tbtn" onClick={() => window.open(ttydStatus?.url || externalTtydUrl, "_blank", "noopener,noreferrer")}>新窗打开</button>
-                    <button className="tbtn" disabled={ttydBusy || !!ttydStatus?.active} onClick={() => handleLegacyAction("start").catch(() => void 0)}>启动服务</button>
-                    <button className="tbtn" disabled={ttydBusy || !ttydStatus?.active} onClick={() => handleLegacyAction("stop").catch(() => void 0)} style={{ color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}>停止服务</button>
+                    <Button size="sm" kind="ghost" icon="regenerate" onClick={() => loadLegacyStatus().catch(() => void 0)}>刷新状态</Button>
+                    <Button size="sm" kind="ghost" icon="preview" onClick={() => window.open(ttydStatus?.url || externalTtydUrl, "_blank", "noopener,noreferrer")}>新窗打开</Button>
+                    <Button size="sm" disabled={ttydBusy || !!ttydStatus?.active} onClick={() => handleLegacyAction("start").catch(() => void 0)}>启动服务</Button>
+                    <Button size="sm" kind="ghost" className="tmx-danger" disabled={ttydBusy || !ttydStatus?.active} onClick={() => handleLegacyAction("stop").catch(() => void 0)}>停止服务</Button>
                   </>
                 ) : (
                   <>
-                    <button className="tbtn" onClick={handleRename} disabled={!current}>重命名</button>
-                    <button className="tbtn" onClick={handleToggleArchive} disabled={!current}>{current?.archived ? "取消归档" : "归档会话"}</button>
-                    <button className="tbtn" onClick={handleClose} disabled={!current}>关闭 shell</button>
-                    <button className="tbtn danger" onClick={handleDelete} disabled={!current}>删除记录</button>
+                    <Button size="sm" kind="ghost" onClick={handleRename} disabled={!current}>重命名</Button>
+                    <Button size="sm" kind="ghost" onClick={handleToggleArchive} disabled={!current}>{current?.archived ? "取消归档" : "归档"}</Button>
+                    <Button size="sm" kind="ghost" onClick={handleClose} disabled={!current}>关闭 shell</Button>
+                    <Button size="sm" kind="ghost" className="tmx-danger" onClick={handleDelete} disabled={!current}>删除记录</Button>
                   </>
                 )}
               </div>
@@ -1022,27 +780,6 @@ export default function Terminal() {
               )}
             </div>
           </section>
-
-          {showHistory && (
-            <>
-              {isMobileLayout && <div className="terminal-sheet-backdrop" onClick={() => setShowHistory(false)} />}
-              <aside className={`terminal-history-panel card${isMobileLayout ? " terminal-mobile-sheet terminal-mobile-sheet-history" : ""}`}>
-              <div className="terminal-section-title">
-                会话内容
-                <span style={{ marginLeft: 8, color: "var(--t3)", fontSize: 10 }}>
-                  {activeIsLegacy ? "主终端快照" : current ? "会话快照" : ""}
-                </span>
-              </div>
-              {activeIsLegacy ? (
-                <LegacySnapshotPanel visible={activeIsLegacy} />
-              ) : current ? (
-                <LiveSnapshotPanel visible={!activeIsLegacy} sessionId={current.id} />
-              ) : (
-                <div className="terminal-empty" style={{ padding: 20 }}>选择左侧任一终端查看快照</div>
-              )}
-            </aside>
-            </>
-          )}
         </div>
       )}
     </div>

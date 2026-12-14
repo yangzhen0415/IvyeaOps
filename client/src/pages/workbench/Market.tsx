@@ -1,7 +1,9 @@
+import MarketplacePicker from "../../components/MarketplacePicker";
+import { Button, MetaItem, Notice, PageHeader, Segmented } from "../../components/ds";
+import Icon from "../../components/Icon";
 import { useEffect, useRef, useState } from "react";
 import {
   streamResearch,
-  fetchResearchSync,
   fetchHistory,
   saveHistoryEntry,
   deleteHistoryEntry,
@@ -10,10 +12,14 @@ import {
   type SseEvent,
   type HistoryEntry,
 } from "../../api/market";
+import { MarkdownReport } from "../../lib/reportFormat";
 import { FLAG_URL, MARKETPLACES } from "../../lib/marketplaces";
 import { getDataSource, setDataSource, dataSourceMeta, type DataSourceId } from "../../lib/dataSource";
 import DataSourcePicker from "../../components/DataSourcePicker";
+import { useCrossCheck } from "../../components/CrossCheck";
+import CrossProgress, { type CrossState, crossReducer } from "../../components/CrossProgress";
 import DeepAnalysisPanel from "../../components/DeepAnalysisPanel";
+import { saveText } from "../../lib/saveBlob";
 
 // Local display shape — uses camelCase; converted from the snake_case API type.
 interface LocalHistoryEntry {
@@ -22,6 +28,7 @@ interface LocalHistoryEntry {
   query: string;
   marketplace: string;
   provider: string;
+  data_source: string;
   elapsedS: number;
   ts: number;
   report: string;
@@ -71,16 +78,23 @@ interface ProgressItem {
 }
 
 export default function Market() {
-  const [mode, setMode] = useState<ResearchMode>("keyword");
-  const [query, setQuery] = useState("");
+  // 自动化报告里的「看这个词」带着 ?q= 进来：填好，点不点「开始」由人定（要花额度）
+  const [linked] = useState(() => new URLSearchParams(window.location.search));
+  const [mode, setMode] = useState<ResearchMode>(linked.get("mode") === "asin" ? "asin" : "keyword");
+  const [query, setQuery] = useState(linked.get("q") || "");
   const [marketplace, setMarketplace] = useState("US");
   const [dataSource, setDataSourceState] = useState<DataSourceId>(getDataSource);
   const changeDataSource = (id: DataSourceId) => { setDataSource(id); setDataSourceState(id); };
-  const dsReady = dataSourceMeta(dataSource).ready;
+  const dsReady = dataSourceMeta(dataSource, "market").ready;
+  const cc = useCrossCheck("market", dataSource, dataSourceMeta(dataSource, "market").name, mode);
+  const [cross, setCross] = useState<CrossState | null>(null);
+  const submitting = useRef(false);
 
   const [phase, setPhase] = useState<Phase>("idle");
   const [progress, setProgress] = useState<ProgressItem | null>(null);
   const [provider, setProvider] = useState("");
+  const [actualDataSource, setActualDataSource] = useState<DataSourceId>(dataSource);
+  const [actualSourceLabel, setActualSourceLabel] = useState(dataSourceMeta(dataSource, "market").name);
   // Which provider the backend is currently trying (set by the 'attempt' SSE
   // event, before any token arrives). Used to show "正在尝试 hermes…" in real time.
   const [attemptingProvider, setAttemptingProvider] = useState("");
@@ -146,6 +160,13 @@ export default function Market() {
   const handleSubmit = async () => {
     if (!query.trim() || phase === "collecting" || phase === "synthesizing") return;
     if (!dsReady) return;  // selected data source not wired yet — button is disabled
+    // 配了两家以上时先问「只用一家 / 交叉验证」（记住过就不问）；取消 = 不生成。
+    // 等待期间 phase 还没变，双击 / 连按回车会再进来一次：先同步上锁
+    if (submitting.current) return;
+    submitting.current = true;
+    let crossSources: string[] | null;
+    try { crossSources = await cc.resolve(); } finally { submitting.current = false; }
+    if (crossSources === null) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -155,35 +176,28 @@ export default function Market() {
     setReport("");
     setWarnings([]);
     setProvider("");
+    setActualDataSource(dataSource);
+    setActualSourceLabel(dataSourceMeta(dataSource, "market").name);
     setAttemptingProvider("");
     setElapsedS(null);
     setErrorMsg("");
+    setCross(null);
 
     try {
-      if (window.location.hostname.endsWith("netlify.app")) {
-        setProgress({ step: "keyword_pipeline", done: 1, total: 2 });
-        const result = await fetchResearchSync(
-          { mode, query: query.trim(), marketplace },
-          ctrl.signal,
-        );
-        setProvider(result.provider);
-        setWarnings(result.warnings || []);
-        setReport(result.report);
-        setElapsedS(result.elapsed_s);
-        setProgress({ step: "done", done: 2, total: 2 });
-        setPhase("done");
-        return;
-      }
-
       await streamResearch(
-        { mode, query: query.trim(), marketplace },
+        { mode, query: query.trim(), marketplace, data_source: dataSource, cross_sources: crossSources },
         (evt: SseEvent) => {
           if (evt.type === "phase") {
             setPhase(evt.phase as Phase);
           } else if (evt.type === "progress") {
             setProgress({ step: evt.step, done: evt.done, total: evt.total });
+          } else if (evt.type === "crosscheck") {
+            setCross((c) => crossReducer(c, evt));
           } else if (evt.type === "attempt") {
             setAttemptingProvider(evt.provider);
+          } else if (evt.type === "source") {
+            setActualDataSource(evt.actual as DataSourceId);
+            setActualSourceLabel(evt.label);
           } else if (evt.type === "token") {
             setProvider(evt.provider);
             setReport((r) => r + evt.text);
@@ -194,6 +208,8 @@ export default function Market() {
             setPhase("error");
           } else if (evt.type === "done") {
             setProvider(evt.provider);
+            if (evt.data_source) setActualDataSource(evt.data_source as DataSourceId);
+            if (evt.data_source_label) setActualSourceLabel(evt.data_source_label);
             setElapsedS(evt.elapsed_s);
             setPhase("done");
           }
@@ -207,7 +223,7 @@ export default function Market() {
         // failures as the unhelpful "TypeError: network error". Translate
         // that to something the user can act on.
         const friendly = /network error|Failed to fetch|TypeError/i.test(raw)
-          ? "与服务器的连接中断。常见原因：(1) AI 合成耗时过长被反代掐断；(2) Apimart 密钥失效后回退到 CLI 但 CLI 无响应；(3) 服务端 502/503。请到「系统配置 → AI 服务」点「测试密钥」验证 Apimart key，或检查 IvyeaOps 服务日志。"
+          ? "与服务器的连接中断：可能是生成太久被反向代理掐断，也可能是服务在重启。已经跑完的那次会在历史记录里；没有就重跑一次。"
           : raw;
         setErrorMsg(friendly);
         setPhase("error");
@@ -240,7 +256,7 @@ export default function Market() {
   };
 
   const handleDownloadHtml = () => {
-    const html = markdownToHtmlPage(report, query, marketplace, provider, elapsedS);
+    const html = markdownToHtmlPage(report, query, marketplace, provider, elapsedS, actualSourceLabel);
     triggerDownload(html, `${stem}.html`, "text/html;charset=utf-8");
     setDlMenuOpen(false);
   };
@@ -264,6 +280,7 @@ export default function Market() {
               query: e.query,
               marketplace: e.marketplace,
               provider: e.provider ?? "",
+              data_source: e.data_source ?? "sorftime",
               elapsed_s: e.elapsedS ?? e.elapsed_s ?? 0,
               ts: e.ts,
               report: e.report ?? "",
@@ -287,7 +304,7 @@ export default function Market() {
     const apiEntry: import("../../api/market").HistoryEntry = {
       id: ts.toString(),
       mode, query, marketplace,
-      provider, elapsed_s: elapsedS ?? 0,
+      provider, data_source: actualDataSource, elapsed_s: elapsedS ?? 0,
       ts, report,
     };
     saveHistoryEntry(apiEntry).catch(() => {});
@@ -300,6 +317,11 @@ export default function Market() {
     setQuery(entry.query);
     setMarketplace(entry.marketplace);
     setProvider(entry.provider);
+    const loadedSource = (entry.data_source || "sorftime") as DataSourceId;
+    setDataSource(loadedSource);
+    setDataSourceState(loadedSource);
+    setActualDataSource(loadedSource);
+    setActualSourceLabel(dataSourceMeta(loadedSource, "market").name);
     setElapsedS(entry.elapsedS);
     setReport(entry.report);
     setPhase("done");
@@ -327,133 +349,58 @@ export default function Market() {
     : phase === "synthesizing" ? 100 : 15;
 
   return (
-    <div className="market-page modern-page modern-market-page">
-      {/* Header row */}
-      <div className="market-header">
-        <span className="market-title">
-          <span className="market-title-icon">◈</span>
-          亚马逊市场调研
-        </span>
+    <div className="market-page mkx dsx-enter">
+      {cc.dialog}
+      <PageHeader title="市场调研"
+        meta={isRunning ? <MetaItem tone="warn">生成中 · <span className="dsx-num">{liveTimer}s</span></MetaItem> : <MetaItem>一个关键词或 ASIN，出一份多维度的市场调研报告</MetaItem>}
+        actions={<Button kind="ghost" icon="history" onClick={() => setHistoryOpen((o) => !o)}>历史{history.length > 0 && <span className="dsx-num"> {history.length}</span>}</Button>} />
 
-        <div className="market-mode-toggle">
-          {(["keyword", "asin"] as ResearchMode[]).map((m) => (
-            <button
-              key={m}
-              onClick={() => { setMode(m); setQuery(""); }}
-              disabled={isRunning}
-              className={"market-mode-btn" + (mode === m ? " active" : "")}
-            >
-              {m === "keyword" ? "关键词" : "ASIN"}
-            </button>
-          ))}
-        </div>
-
-        {isRunning && (
-          <span className="market-live-badge">
-            <span className="market-live-dot" />
-            {liveTimer}s
-          </span>
-        )}
-
-        <button
-          className={"market-history-btn" + (historyOpen ? " active" : "")}
-          onClick={() => setHistoryOpen((o) => !o)}
-          title="历史记录"
-        >
-          历史
-          {history.length > 0 && (
-            <span className="market-history-count">{history.length}</span>
-          )}
-        </button>
-      </div>
-
-      {/* Input row */}
-      <div className="market-input-row">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
-          placeholder={mode === "keyword" ? "输入关键词，如 wireless earbuds" : "输入 ASIN，如 B08N5WRWNW"}
-          disabled={isRunning}
-          className="market-query-input"
-        />
-
-        {/* Data source picker (Sorftime active; SIF / 卖家精灵 即将支持) */}
-        <DataSourcePicker value={dataSource} onChange={changeDataSource} disabled={isRunning} />
-
-        {/* Marketplace picker */}
-        <div className="market-mkt-wrap" ref={pickerRef}>
-          <button
-            className="market-mkt-btn"
-            disabled={isRunning}
-            onClick={() => setPickerOpen((o) => !o)}
-            title="选择站点"
-          >
-            <span className="market-mkt-flag"><img src={FLAG_URL(currentMkt.code)} alt={currentMkt.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-            <span className="market-mkt-code">{currentMkt.code}</span>
-            <span className="market-mkt-arrow">{pickerOpen ? "▴" : "▾"}</span>
-          </button>
-
-          {pickerOpen && (
-            <div className="market-mkt-dropdown hide-mobile-picker">
-              {MARKETPLACES.map((m) => (
-                <button
-                  key={m.code}
-                  className={"market-mkt-option" + (marketplace === m.code ? " active" : "")}
-                  onClick={() => { setMarketplace(m.code); setPickerOpen(false); }}
-                >
-                  <span><img src={FLAG_URL(m.code)} alt={m.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-                  <span className="market-mkt-option-code">{m.code}</span>
-                  <span className="market-mkt-option-name">{m.name}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
-
-        {isRunning ? (
-          <button onClick={handleStop} className="market-btn market-btn-stop">停止</button>
-        ) : (
-          <button
-            onClick={handleSubmit}
-            disabled={!query.trim() || !dsReady}
-            title={!dsReady ? `数据源「${dataSourceMeta(dataSource).name}」即将支持，请切回 Sorftime` : undefined}
-            className="market-btn market-btn-submit"
-          >
-            生成报告
-          </button>
-        )}
-      </div>
-
-      {!dsReady && (
-        <div className="market-error" style={{ marginTop: 8 }}>
-          数据源「{dataSourceMeta(dataSource).name}」即将支持，市场调研暂仅支持 Sorftime——请在上方切回 <b>Sorftime</b> 后生成报告。
-        </div>
-      )}
-
-      {/* Mobile bottom sheet picker */}
-      {pickerOpen && (
-        <div className="show-mobile-picker">
-          <div className="market-sheet-backdrop" onClick={() => setPickerOpen(false)} />
-          <div className="market-sheet">
-            <div className="market-sheet-handle" />
-            <div className="market-sheet-title">选择站点</div>
-            <div className="market-sheet-grid">
-              {MARKETPLACES.map((m) => (
-                <button
-                  key={m.code}
-                  className={"market-sheet-item" + (marketplace === m.code ? " active" : "")}
-                  onClick={() => { setMarketplace(m.code); setPickerOpen(false); }}
-                >
-                  <span className="market-sheet-flag"><img src={FLAG_URL(m.code)} alt={m.code} style={{width:16,height:12,verticalAlign:"middle"}} /></span>
-                  <span className="market-sheet-code">{m.code}</span>
-                  <span className="market-sheet-name">{m.name}</span>
-                </button>
-              ))}
-            </div>
+      <section className="dsx-card mkx-hero">
+        <div className="mkx-top">
+          <Segmented<typeof mode> value={mode} onChange={(m) => { if (!isRunning) { setMode(m); setQuery(""); } }} options={[
+            { value: "keyword", label: "关键词" }, { value: "asin", label: "ASIN" },
+          ]} />
+          <div className="mkx-src">
+            <DataSourcePicker value={dataSource} onChange={changeDataSource} disabled={isRunning} surface="market" />
+            <MarketplacePicker value={marketplace} onChange={setMarketplace} options={MARKETPLACES} />
           </div>
         </div>
-      )}
+        <div className="mkx-row">
+          <span className="dsx-search mkx-q">
+            <Icon name="search" size={17} />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && handleSubmit()}
+              placeholder={mode === "keyword" ? "输入关键词，如 wireless earbuds" : "输入 ASIN，如 B08N5WRWNW"}
+              disabled={isRunning}
+              className="dsx-input"
+            />
+          </span>
+
+          {isRunning ? (
+            <Button kind="danger" onClick={handleStop}>停止</Button>
+          ) : (
+            <>
+              {cc.chip}
+              <Button kind="primary" onClick={handleSubmit} disabled={!query.trim() || !dsReady}
+                      title={!dsReady ? `数据源「${dataSourceMeta(dataSource, "market").name}」当前不可用` : undefined}>生成报告</Button>
+            </>
+          )}
+        </div>
+        {phase === "idle" && !report && (
+          <div className="mkx-ex">
+            <span>试试</span>
+            {EXAMPLE_QUERIES[mode].map((ex) => (
+              <button key={ex} onClick={() => setQuery(ex)}>{ex}</button>
+            ))}
+            
+          </div>
+        )}
+        {!dsReady && (
+          <Notice tone="warn">数据源「{dataSourceMeta(dataSource, "market").name}」当前不可用于市场调研：{dataSourceMeta(dataSource, "market").note || "请切换数据源"}。</Notice>
+        )}
+      </section>
 
       {/* Progress */}
       {isRunning && (
@@ -463,7 +410,7 @@ export default function Market() {
               {phase === "collecting"
                 ? progress
                   ? `采集中 · ${progress.step}（${progress.done}/${progress.total}）`
-                  : "连接 Sorftime…"
+                  : `连接 ${actualSourceLabel}…`
                 : `AI 合成中${provider ? `（${provider}）` : ""}…`}
             </span>
             <span className="market-progress-pct">
@@ -476,22 +423,11 @@ export default function Market() {
               style={{ width: `${progressPct}%` }}
             />
           </div>
-          {/* Long-wait hint: synthesizing 阶段超过 20s 没拿到 token 时显示。
-              动态使用 backend 的 attempt 事件展示真正在跑的 provider，
-              不再硬编码 "Apimart 失败". */}
+          {cross && <CrossProgress state={cross} />}
+          {/* 超过 20 秒还没出字时说明在等什么 */}
           {phase === "synthesizing" && !report && attemptingProvider && liveTimer >= 20 && (
             <div className="market-progress-hint">
-              ⏳ 正在调用 <code>{attemptingProvider}</code>
-              {attemptingProvider === "apimart"
-                ? "（API 流式，正常 5-15s 内会有首字）"
-                : "（本机 CLI，整段缓冲，单次通常 1-3 分钟；超时会自动回退下一个提供商）"}
-              ，已等待 {liveTimer}s …
-              {attemptingProvider !== "apimart" && (
-                <>
-                  <br />
-                  如果迟迟没结果，请在「系统配置 → 文本 AI 提供商顺序」调整候选顺序，或在「外部集成路径」确认 CLI 已安装。
-                </>
-              )}
+              主脑正在写，整篇通常 2-6 分钟（命中知识引证时只输出终稿，前面看不到字是正常的）。已等待 {liveTimer}s
             </div>
           )}
         </div>
@@ -515,7 +451,7 @@ export default function Market() {
           <div className="market-report-toolbar">
             <span className="market-report-meta">
               {phase === "done" && elapsedS !== null
-                ? `${provider} · ${elapsedS}s · ${query}`
+                ? `数据：${actualSourceLabel} · AI：${provider} · ${elapsedS}s · ${query}`
                 : phase === "synthesizing"
                   ? `${provider || "AI"} 生成中…`
                   : ""}
@@ -574,28 +510,6 @@ export default function Market() {
       )}
 
       {/* Empty state */}
-      {phase === "idle" && !report && (
-        <div className="market-empty">
-          <div className="market-empty-icon">◈</div>
-          <div className="market-empty-title">
-            输入{mode === "keyword" ? "关键词" : "ASIN"}，生成多维度市场调研报告
-          </div>
-          <div className="market-empty-chips">
-            {EXAMPLE_QUERIES[mode].map((ex) => (
-              <button
-                key={ex}
-                className="market-example-chip"
-                onClick={() => setQuery(ex)}
-              >
-                {ex}
-              </button>
-            ))}
-          </div>
-          <div className="market-empty-hint">
-            数据来源：Sorftime MCP &nbsp;·&nbsp; AI：Claude → Hermes → Codex
-          </div>
-        </div>
-      )}
 
       {/* Deep analysis panel — visible after report is done */}
       {phase === "done" && report && (
@@ -650,6 +564,7 @@ export default function Market() {
                   <div className="market-history-item-meta">
                     <span><img src={FLAG_URL(mkt?.code || "US")} alt="" style={{width:16,height:12,verticalAlign:"middle"}} /> {entry.marketplace}</span>
                     {entry.provider && <span>{entry.provider}</span>}
+                    <span>数据：{dataSourceMeta((entry.data_source || "sorftime") as DataSourceId, "market").name}</span>
                     {entry.elapsedS > 0 && <span>{entry.elapsedS}s</span>}
                     <span className="market-history-item-time">{relativeTime(entry.ts)}</span>
                   </div>
@@ -663,139 +578,11 @@ export default function Market() {
   );
 }
 
-// ─── React Markdown Renderer ──────────────────────────────────────────────────
-
-function MarkdownReport({ text }: { text: string }) {
-  if (!text) return null;
-  const lines = text.split("\n");
-  const elements: React.ReactNode[] = [];
-  let i = 0;
-
-  while (i < lines.length) {
-    const line = lines[i];
-
-    // Code fence
-    if (line.startsWith("```")) {
-      const lang = line.slice(3).trim();
-      const codeLines: string[] = [];
-      i++;
-      while (i < lines.length && !lines[i].startsWith("```")) {
-        codeLines.push(lines[i]);
-        i++;
-      }
-      elements.push(
-        <pre key={i} style={{ background: "var(--bg3)", border: "1px solid var(--b)", borderRadius: 6, padding: "10px 14px", overflowX: "auto", fontSize: "0.88em", lineHeight: 1.65, margin: "10px 0" }}>
-          {lang && <div style={{ fontSize: "0.8em", color: "var(--t3)", marginBottom: 6, letterSpacing: ".06em" }}>{lang}</div>}
-          <code style={{ whiteSpace: "pre", display: "block" }}>{codeLines.join("\n")}</code>
-        </pre>
-      );
-      i++;
-      continue;
-    }
-
-    // Table
-    if (line.startsWith("|") && i + 1 < lines.length && lines[i + 1].match(/^\|[\s\-|:]+\|$/)) {
-      const headers = parseCells(line);
-      i += 2;
-      const rows: string[][] = [];
-      while (i < lines.length && lines[i].startsWith("|")) {
-        rows.push(parseCells(lines[i]));
-        i++;
-      }
-      elements.push(
-        <div key={i} style={{ overflowX: "auto", margin: "10px 0" }}>
-          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.9em" }}>
-            <thead>
-              <tr>
-                {headers.map((h, hi) => (
-                  <th key={hi} style={{ textAlign: "left", padding: "6px 12px", borderBottom: "2px solid var(--acc)", color: "var(--t)", fontWeight: 600, whiteSpace: "nowrap" }}>
-                    {renderInline(h)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, ri) => (
-                <tr key={ri} style={{ borderBottom: "1px solid var(--b)" }}>
-                  {row.map((cell, ci) => (
-                    <td key={ci} style={{ padding: "6px 12px", color: "var(--t2)", verticalAlign: "top" }}>
-                      {renderInline(cell)}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      );
-      continue;
-    }
-
-    if (line.startsWith("# ")) {
-      elements.push(<h1 key={i} style={{ fontSize: 17, fontWeight: 700, margin: "0 0 12px", color: "var(--t)", borderBottom: "2px solid var(--acc)", paddingBottom: 8 }}>{line.slice(2)}</h1>);
-    } else if (line.startsWith("## ")) {
-      elements.push(<h2 key={i} style={{ fontSize: 14, fontWeight: 600, margin: "18px 0 8px", color: "var(--t)" }}>{line.slice(3)}</h2>);
-    } else if (line.startsWith("### ")) {
-      elements.push(<h3 key={i} style={{ fontSize: 13, fontWeight: 600, margin: "12px 0 6px", color: "var(--t2)" }}>{line.slice(4)}</h3>);
-    } else if (line.startsWith("> ")) {
-      elements.push(
-        <div key={i} style={{ borderLeft: "3px solid var(--acc)", paddingLeft: 12, margin: "6px 0", color: "var(--t2)", fontStyle: "italic", lineHeight: 1.7 }}>
-          {renderInline(line.slice(2))}
-        </div>
-      );
-    } else if (line.startsWith("- ") || line.startsWith("* ")) {
-      elements.push(<div key={i} style={{ paddingLeft: 16, lineHeight: 1.7, display: "flex", gap: 8 }}><span style={{ color: "var(--acc)", flexShrink: 0 }}>•</span><span>{renderInline(line.slice(2))}</span></div>);
-    } else if (/^\d+\. /.test(line)) {
-      const num = line.match(/^(\d+)\. /)?.[1] ?? "";
-      elements.push(<div key={i} style={{ paddingLeft: 16, lineHeight: 1.7, display: "flex", gap: 8 }}><span style={{ color: "var(--t3)", flexShrink: 0, minWidth: 18 }}>{num}.</span><span>{renderInline(line.replace(/^\d+\. /, ""))}</span></div>);
-    } else if (line.startsWith("---") || line.startsWith("===")) {
-      elements.push(<hr key={i} style={{ border: "none", borderTop: "1px solid var(--b)", margin: "14px 0" }} />);
-    } else if (line.trim() === "") {
-      elements.push(<div key={i} style={{ height: 6 }} />);
-    } else {
-      elements.push(<div key={i} style={{ lineHeight: 1.8 }}>{renderInline(line)}</div>);
-    }
-
-    i++;
-  }
-
-  return <>{elements}</>;
-}
-
-function parseCells(line: string): string[] {
-  return line.split("|").slice(1, -1).map((c) => c.trim());
-}
-
-function renderInline(text: string): React.ReactNode {
-  const parts: React.ReactNode[] = [];
-  const re = /\*\*(.+?)\*\*|`(.+?)`|\*(.+?)\*/g;
-  let last = 0;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    if (m.index > last) parts.push(text.slice(last, m.index));
-    if (m[1] !== undefined) {
-      parts.push(<strong key={m.index} style={{ color: "var(--t)", fontWeight: 600 }}>{m[1]}</strong>);
-    } else if (m[2] !== undefined) {
-      parts.push(<code key={m.index} style={{ background: "var(--bg3)", padding: "1px 5px", borderRadius: 3, fontSize: "0.88em", border: "1px solid var(--b)" }}>{m[2]}</code>);
-    } else if (m[3] !== undefined) {
-      parts.push(<em key={m.index} style={{ color: "var(--t2)", fontStyle: "italic" }}>{m[3]}</em>);
-    }
-    last = m.index + m[0].length;
-  }
-  if (last < text.length) parts.push(text.slice(last));
-  return parts.length === 1 ? parts[0] : <>{parts}</>;
-}
 
 // ─── Download Utilities ───────────────────────────────────────────────────────
 
 function triggerDownload(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  saveText(content, filename, mime);
 }
 
 // CSV: extract all markdown tables; fall back to section-content structure if none found.
@@ -892,6 +679,7 @@ function markdownToHtmlPage(
   marketplace: string,
   provider: string,
   elapsedS: number | null,
+  dataSource: string,
 ): string {
   const chartSpecs: HtmlChartSpec[] = [];
   const body = buildHtmlWithCharts(text, chartSpecs);
@@ -947,7 +735,7 @@ function markdownToHtmlPage(
   <div class="rpt-meta">
     <span>🔍 ${esc(query)}</span>
     <span>🌍 ${esc(marketplace)}</span>
-    <span>📅 ${date}</span>${provider ? `\n    <span>🤖 ${esc(provider)}</span>` : ""}${elapsedS !== null ? `\n    <span>⏱ ${elapsedS}s</span>` : ""}
+    <span>📅 ${date}</span><span>📊 ${esc(dataSource)}</span>${provider ? `\n    <span>🤖 ${esc(provider)}</span>` : ""}${elapsedS !== null ? `\n    <span>⏱ ${elapsedS}s</span>` : ""}
   </div>
 </div>
 ${body}
@@ -1224,4 +1012,10 @@ function relativeTime(ts: number): string {
   const days = Math.floor(hours / 24);
   if (days < 7) return `${days}天前`;
   return new Date(ts).toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+}
+
+/* Markdown 表格行 → 单元格。MarkdownReport 已改为复用 lib/reportFormat 的共享版，
+   但本页另有三处表格解析（导出 CSV / 图表取数）还在用它，所以这个帮手留在这里。 */
+function parseCells(line: string): string[] {
+  return line.split("|").slice(1, -1).map((c) => c.trim());
 }

@@ -32,6 +32,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+import httpx
+
+from app.services import ivyea_agent_service as ivyea_agent
 from app.services.runners import (  # noqa: F401 — re-exported for tests
     RUNNER_LABELS,
     RUNNER_ORDER,
@@ -40,14 +43,24 @@ from app.services.runners import (  # noqa: F401 — re-exported for tests
     _find_bin,
     _resolve_runner,
     build_child_env,
+    extract_runner_output,
     resolve_with_pref,
-    runner_status,
+    runner_status as _cli_runner_status,
 )
 
+logger = logging.getLogger("ivyea.services.asin_audit")
+
+# 同 ad_audit：~/.hermes/ivyea-ops-data 是 IvyeaOps 自己的历史落盘位置，
+# 与 hermes 程序无关，改名要搬数据，保持不动。
 AUDIT_ROOT = Path.home() / ".hermes" / "ivyea-ops-data" / "amazon-audits"
 
 _log = logging.getLogger(__name__)
 AUDIT_ROOT.mkdir(parents=True, exist_ok=True)
+
+IVYEA_AGENT_RUNNER = "ivyea-agent"
+# RUNNER_ORDER 自 2026-08-06 起已以 ivyea-agent 打头，这里去重后再拼，避免出现
+# 两个 ivyea-agent（历史上是靠 RUNNER_ORDER 里没有它才成立的）。
+VALID_RUNNERS = (IVYEA_AGENT_RUNNER,) + tuple(r for r in RUNNER_ORDER if r != IVYEA_AGENT_RUNNER)
 
 
 # Hard kill after this many seconds.
@@ -270,32 +283,299 @@ def _build_prompt(asin: str, marketplace: str, mode: str) -> str:
 """
 
 
+def _ivyea_agent_available() -> tuple[bool, str]:
+    try:
+        status = ivyea_agent.ensure_available()
+    except Exception as exc:  # noqa: BLE001
+        return False, str(exc)
+    if status.get("available"):
+        return True, ""
+    return False, str(status.get("error") or "IvyeaAgent 服务不可用")
+
+
+def _resolve_audit_runner(pref: str) -> tuple[Optional[str], Optional[str], str]:
+    pref = (pref or "auto").lower()
+    if pref == "auto":
+        # 默认用 ivyea-agent（2026-08-06 从 hermes 切过来）：它已内置审计 skill
+        # (11 板块 + 结尾 JSON 结构指导)、放开步数、plan_mode=False 放行 MCP，且
+        # ~/.ivyea/mcp.json 里 sorftime / sellersprite / sif_mcp 均已 trusted，
+        # 取证能力与当初的 hermes 对齐。未配数据源时 agent 会明说“未检测到数据源”
+        # 而非臆造。可在设置 audit_default_runner 改；选定 runner 不可用时按下面顺序兜底。
+        from app.core import hub_settings as _hs
+        default = (str(_hs.get("audit_default_runner") or "").strip().lower()) or IVYEA_AGENT_RUNNER
+        # 旧配置里存的是 hermes 时，不再把它当默认——它已从 RUNNER_ORDER 移除，
+        # 继续沿用会让审计落到一个不再维护的路径上。
+        if default == "hermes":
+            default = IVYEA_AGENT_RUNNER
+        order: list[str] = []
+        for r in [default, IVYEA_AGENT_RUNNER, *RUNNER_ORDER]:
+            if r and r not in order:
+                order.append(r)
+        last_reason = ""
+        for cand in order:
+            if cand == IVYEA_AGENT_RUNNER:
+                ok, reason = _ivyea_agent_available()
+                if ok:
+                    return IVYEA_AGENT_RUNNER, None, ""
+                last_reason = reason
+            else:
+                rb = _find_bin(cand)
+                if rb:
+                    return cand, rb, ""
+        return None, None, last_reason or f"no runner available; tried {', '.join(order)}"
+    if pref == IVYEA_AGENT_RUNNER:
+        ok, reason = _ivyea_agent_available()
+        return (IVYEA_AGENT_RUNNER, None, "") if ok else (None, None, reason)
+    if pref in RUNNER_ORDER:
+        runner_bin = _find_bin(pref)
+        return (pref, runner_bin, "") if runner_bin else (None, None, f"runner '{pref}' is not available")
+    return None, None, f"unknown runner: {pref}"
+
+
+def _agent_trusted_data_source() -> bool:
+    """Does the embedded IvyeaAgent have a trusted MCP data source configured?
+
+    ASIN audit via ivyea-agent needs at least one ``"trusted": true`` server in
+    ~/.ivyea/mcp.json to fetch page/review evidence unattended. Best-effort read
+    of the agent's local config (same host)."""
+    try:
+        mcp_path = Path.home() / ".ivyea" / "mcp.json"
+        if not mcp_path.is_file():
+            return False
+        data = json.loads(mcp_path.read_text(encoding="utf-8"))
+        servers = (data or {}).get("mcpServers") or {}
+        return any(isinstance(s, dict) and s.get("trusted") for s in servers.values())
+    except Exception:
+        return False
+
+
+def runner_status() -> List[Dict[str, Any]]:
+    """Report availability of the embedded IvyeaAgent plus legacy CLI runners."""
+    ivyea_ok, ivyea_reason = _ivyea_agent_available()
+    cli_rows = _cli_runner_status()
+    # auto 显示与真实解析一致（默认 hermes，见 _resolve_audit_runner）。
+    auto_target = _resolve_audit_runner("auto")[0]
+    return [
+        {
+            "name": "auto",
+            "label": f"自动（当前：{auto_target or '无'}）",
+            "available": bool(auto_target),
+            "path": None,
+            "reason": None if auto_target else "IvyeaAgent 和外部 CLI 均不可用",
+            "auto_resolved_to": auto_target,
+        },
+        {
+            "name": IVYEA_AGENT_RUNNER,
+            "label": "IvyeaAgent（内置）",
+            "available": ivyea_ok,
+            "path": ivyea_agent.base_url(),
+            "reason": None if ivyea_ok else ivyea_reason,
+            # ivyea-agent 现内置审计 skill，但取真实证据需要一个 trusted 数据源 MCP。
+            "data_source_ready": _agent_trusted_data_source(),
+            "data_source_hint": None if _agent_trusted_data_source() else
+            "未检测到 trusted 数据源 MCP：审计将无法抓真实页面/评论数据（会输出推断版）。"
+            "用 `ivyea mcp add` 配一个数据源并选“信任/免审批”。",
+        },
+        # ivyea-agent 上面已单列（内置 HTTP），从 CLI 行里剔除，避免选择器重复。
+        *[row for row in cli_rows if row.get("name") not in ("auto", IVYEA_AGENT_RUNNER)],
+    ]
+
+
+async def _run_ivyea_agent(job: Job, prompt: str, stdout_log: Path) -> bool:
+    job.runner_used = IVYEA_AGENT_RUNNER
+    job.status = "running"
+    job.started_at = _now_iso()
+    job.progress = "已启动 IvyeaAgent 生成审计报告…"
+    _write_meta(job)
+
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    token = ivyea_agent._token()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    from app.core import hub_settings as _hs
+    try:
+        max_steps = int(_hs.get("asin_audit_max_steps") or 80)
+    except (TypeError, ValueError):
+        max_steps = 80
+    payload = {
+        "message": prompt,
+        # 审计要发现 MCP 工具 + 逐项抓证据 + 写 11 板块报告，步数需要给够；
+        # 真正的兜底是 30 分钟硬超时（HARD_TIMEOUT_SEC），不是步数。
+        "max_steps": max(24, min(max_steps, 400)),
+        # plan_mode=False：放行 MCP 工具调用（计划模式会拒绝 mcp_call_tool，
+        # 导致 agent 抓不到真实数据）。写操作仍受 agent 自身审批/trusted 约束。
+        "plan_mode": False,
+        # 加载内置审计 skill（11 板块结构 + MCP 取证流程 + 结尾 JSON 契约）。
+        "skill": "amazon.asin_cosmo_rufus_audit",
+        "persist": True,
+        "inject_retrieval": True,
+        "system": (
+            "你正在作为 IvyeaOps 内置 ASIN 深度审计智能体。"
+            "先用 mcp_list_tools 发现已配置的数据源工具，再用 mcp_call_tool 按 ASIN 抓真实证据；"
+            "没有真实工具数据时必须标注推断建议，不要把猜测写成页面事实，也不要去扫本地文件系统找数据。"
+            "取证与分析完成后，把【完整 11 板块 Markdown 报告 + 结尾 JSON 代码块】作为你的最终输出一次性完整呈现，"
+            "这必须是你最后一条消息的正文；不要在报告之后再追加“已交付/交付概要”之类的收尾轮次，也不要说“报告已在上方”。"
+        ),
+    }
+    start = time.monotonic()
+    got_token = False
+    final_text = ""
+    final_messages: List[Dict[str, Any]] = []
+    session_id = ""
+    event = "message"
+    written = 0
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(HARD_TIMEOUT_SEC + 60, connect=10)) as client:
+        async with client.stream("POST", f"{ivyea_agent.base_url()}/v1/chat/stream", json=payload, headers=headers) as resp:
+            resp.raise_for_status()
+            with stdout_log.open("ab") as out:
+                async for line in resp.aiter_lines():
+                    if time.monotonic() - start > HARD_TIMEOUT_SEC:
+                        raise RuntimeError(f"timeout after {HARD_TIMEOUT_SEC}s")
+                    line = line.strip()
+                    if not line:
+                        event = "message"
+                        continue
+                    if line.startswith("event:"):
+                        event = line[6:].strip() or "message"
+                        continue
+                    if not line.startswith("data:"):
+                        continue
+                    try:
+                        data = json.loads(line[5:].strip() or "{}")
+                    except Exception:
+                        continue
+                    if isinstance(data, dict) and data.get("session_id"):
+                        session_id = str(data["session_id"])
+                    if event == "token":
+                        text = str(data.get("text") or "")
+                        if not text:
+                            continue
+                        raw = text.encode("utf-8")
+                        out.write(raw)
+                        out.flush()
+                        got_token = True
+                        written += len(raw)
+                        job.stdout_bytes += len(raw)
+                        if written >= FLUSH_EVERY_BYTES:
+                            written = 0
+                            job.progress = f"已生成 ~{job.stdout_bytes // 1024} KB…"
+                            _write_meta(job)
+                    elif event == "final":
+                        final_text = str(data.get("text") or "")
+                        if isinstance(data.get("messages"), list):
+                            final_messages = data["messages"]
+                    elif event == "error":
+                        raise RuntimeError(str(data.get("detail") or data.get("error") or data))
+    # The agent runs a multi-step loop; the live token stream is only the LAST
+    # turn (often a short "已交付" wrap-up), while the full 11-section report +
+    # trailing JSON was produced in an EARLIER turn. Recover the real report:
+    #   1) the full persisted session (untruncated — the report may be dozens of
+    #      messages back, beyond the final event's last-30 window);
+    #   2) the final event's message list (last 30);
+    #   3) the final text / token stream (already in stdout.log).
+    report_text = ""
+    if session_id:
+        report_text = _report_from_session(session_id)
+    if not report_text:
+        report_text = _best_report_from_messages(final_messages)
+    if not report_text and final_text:
+        report_text = final_text
+    if report_text:
+        raw = report_text.encode("utf-8")
+        stdout_log.write_bytes(raw)   # overwrite the live tail with the full report
+        job.stdout_bytes = len(raw)
+    return True
+
+
+def _agent_sessions_dir() -> Path:
+    """Locate the embedded agent's sessions dir (best-effort). Prefers the
+    data_dir reported by the agent health, falls back to ~/.ivyea."""
+    try:
+        data_dir = (ivyea_agent.availability().get("health") or {}).get("data_dir")
+        if data_dir:
+            return Path(data_dir) / "sessions"
+    except Exception:
+        logger.debug("data_dir = 失败（旁路，已忽略）", exc_info=True)
+    return Path.home() / ".ivyea" / "sessions"
+
+
+def _report_from_session(session_id: str) -> str:
+    """Read the FULL persisted agent session and pick the report message.
+    chat_stream saves the session before emitting `final`, so it's on disk by the
+    time the stream ends. Untruncated, so an early report turn is still found."""
+    try:
+        sp = _agent_sessions_dir() / f"{session_id}.json"
+        if not sp.is_file():
+            return ""
+        data = json.loads(sp.read_text(encoding="utf-8", errors="replace"))
+        return _best_report_from_messages(data.get("messages") or [])
+    except Exception:
+        return ""
+
+
+def _best_report_from_messages(messages: List[Dict[str, Any]]) -> str:
+    """From an agent turn's message list, return the assistant text that is the
+    actual audit report: prefer the last one containing a ```json``` block,
+    else the longest assistant text."""
+    texts: List[str] = []
+    for m in messages or []:
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            continue
+        c = m.get("content")
+        if isinstance(c, str) and c.strip():
+            texts.append(c)
+    if not texts:
+        return ""
+    with_json = [t for t in texts if _JSON_FENCE_RE.search(t)]
+    if with_json:
+        return max(with_json, key=len)
+    return max(texts, key=len)
+
+
 async def _run_claude(job: Job) -> None:
-    """Spawn claude CLI, stream to stdout.log, kill on timeout."""
+    """Run the selected audit runner, stream to stdout.log, kill on timeout."""
     jd = _job_dir(job.job_id)
     jd.mkdir(parents=True, exist_ok=True)
     stdout_log = jd / "stdout.log"
 
     prompt = _build_prompt(job.asin, job.marketplace, job.mode)
 
-    # Respect an explicit runner preference; fall back to auto-pick.
     pref = (job.runner_pref or "auto").lower()
-    if pref == "auto":
-        runner, runner_bin = _resolve_runner()
-    elif pref in RUNNER_ORDER:
-        runner_bin = _find_bin(pref)
-        runner = pref if runner_bin else None
-    else:
-        runner, runner_bin = None, None
-        job.error = f"unknown runner: {pref}"
+    runner, runner_bin, resolve_error = _resolve_audit_runner(pref)
 
-    if not runner_bin or not runner:
+    if not runner:
         job.status = "failed"
-        if not job.error:
-            job.error = (
-                f"runner '{pref}' not available; tried {', '.join(RUNNER_ORDER)} "
-                f"in {', '.join(_extra_paths())}"
-            )
+        job.error = resolve_error or f"runner '{pref}' not available"
+        job.finished_at = _now_iso()
+        _write_meta(job)
+        return
+
+    if runner == IVYEA_AGENT_RUNNER:
+        try:
+            await _run_ivyea_agent(job, prompt, stdout_log)
+            job.finished_at = _now_iso()
+            raw = stdout_log.read_text(encoding="utf-8", errors="replace")
+            md_text, structured = _split_report_and_json(raw)
+            (jd / "report.md").write_text(md_text, encoding="utf-8")
+            if structured is not None:
+                (jd / "report.json").write_text(
+                    json.dumps(structured, ensure_ascii=False, indent=2),
+                    encoding="utf-8",
+                )
+            job.status = "done"
+            job.progress = "完成"
+            _write_meta(job)
+        except Exception as exc:  # noqa: BLE001
+            job.status = "failed"
+            job.error = f"IvyeaAgent 审计失败：{exc}"
+            job.finished_at = _now_iso()
+            _write_meta(job)
+        return
+
+    if not runner_bin:
+        job.status = "failed"
+        job.error = resolve_error or f"runner '{pref}' not available"
         job.finished_at = _now_iso()
         _write_meta(job)
         return
@@ -314,7 +594,7 @@ async def _run_claude(job: Job) -> None:
 
     job.status = "running"
     job.started_at = _now_iso()
-    mcp_note = "（MCP: sorftime + sif_mcp）" if runner == "hermes" else ""
+    mcp_note = "（MCP: sorftime + sif_mcp）" if runner in ("ivyea-agent", "hermes") else ""
     job.progress = f"已启动 {runner} 收集证据{mcp_note}…"
     _write_meta(job)
 
@@ -406,6 +686,14 @@ async def _run_claude(job: Job) -> None:
 
         # Success — split markdown and structured JSON.
         raw = stdout_log.read_text(encoding="utf-8", errors="replace")
+        # ivyea-agent CLI 走 stream-json 时先还原最终文本并留存过程事件；其它 runner 透传。
+        parsed = extract_runner_output(runner, raw)
+        raw = parsed["text"]
+        if parsed["structured"]:
+            (jd / "steps.json").write_text(
+                json.dumps(parsed["events"], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
         md_text, structured = _split_report_and_json(raw)
         (jd / "report.md").write_text(md_text, encoding="utf-8")
         if structured is not None:
@@ -425,7 +713,7 @@ async def _run_claude(job: Job) -> None:
             if proc.returncode is None:
                 proc.kill()
         except Exception:
-            pass
+            logger.debug("proc.kill 失败（旁路，已忽略）", exc_info=True)
 
 
 _JSON_FENCE_RE = re.compile(
@@ -465,18 +753,14 @@ async def start_job(
         raise RuntimeError("another audit is currently running")
 
     runner_pref = (runner_pref or "auto").lower()
-    if runner_pref not in ("auto",) + RUNNER_ORDER:
+    if runner_pref not in ("auto",) + VALID_RUNNERS:
         raise ValueError(f"unknown runner: {runner_pref}")
 
     # Pre-flight: refuse early if the requested runner isn't actually available,
     # so the user gets a 400 instead of a job that silently fails.
-    if runner_pref == "auto":
-        picked, _ = _resolve_runner()
-        if not picked:
-            raise RuntimeError("no agent CLI is available on this host")
-    else:
-        if not _find_bin(runner_pref):
-            raise RuntimeError(f"runner '{runner_pref}' is not available")
+    picked, _, reason = _resolve_audit_runner(runner_pref)
+    if not picked:
+        raise RuntimeError(reason or f"runner '{runner_pref}' is not available")
 
     job_id = uuid.uuid4().hex[:12]
     job = Job(
@@ -501,7 +785,7 @@ async def start_job(
                     job.finished_at = _now_iso()
                     _write_meta(job)
                 except Exception:
-                    pass
+                    logger.debug("job.status = failed 失败（旁路，已忽略）", exc_info=True)
             finally:
                 _live_jobs.pop(job.job_id, None)
 

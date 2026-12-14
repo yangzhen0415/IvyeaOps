@@ -17,15 +17,19 @@ from typing import Dict, List
 # router groups in main.py. "用户管理 / 系统配置" are intentionally NOT here —
 # they stay admin-only and are never grantable.
 MODULE_CATALOG: List[Dict[str, object]] = [
+    {"key": "console", "label": "AI 任务台", "sensitive": False},
+    {"key": "dashboard", "label": "市场看板", "sensitive": False},
+    {"key": "store", "label": "我的店铺", "sensitive": True},
+    {"key": "bi", "label": "经营分析", "sensitive": True},
+    {"key": "automation", "label": "自动化", "sensitive": True},
+    {"key": "inbox", "label": "收件箱与买家来信", "sensitive": True},
+    {"key": "mail", "label": "旧版邮件 API", "sensitive": True},
+    {"key": "product-selection", "label": "选品与产品升级", "sensitive": True},
+    {"key": "developer-api", "label": "开发者 API", "sensitive": True},
     {"key": "listing",   "label": "Listing 工作台", "sensitive": False},
     {"key": "image-translate", "label": "一键图片翻译", "sensitive": False},
     {"key": "tools",     "label": "分析工具",        "sensitive": False},
     {"key": "skill-hub", "label": "Skill 中心",      "sensitive": False},
-    {"key": "agents",    "label": "智能体会话",      "sensitive": True},
-    {"key": "brain",     "label": "GBrain 知识库",   "sensitive": True},
-    {"key": "terminal",  "label": "服务器终端",      "sensitive": True},
-    {"key": "servmon",   "label": "服务器监控",      "sensitive": True},
-    {"key": "news",      "label": "资讯",            "sensitive": False},
 ]
 
 GRANTABLE_KEYS = {m["key"] for m in MODULE_CATALOG}
@@ -38,10 +42,10 @@ BASE_MODULES: List[str] = ["market", "playbook", "assistant", "imagegen", "freig
 # per-user module list. Only GRANTABLE_KEYS are meaningful here.
 POSITION_PRESETS: Dict[str, List[str]] = {
     "运营专员": ["listing", "image-translate"],
-    "运营主管": ["listing", "image-translate", "tools", "skill-hub", "news"],
+    "运营主管": ["listing", "image-translate", "tools", "skill-hub"],
     "设计":     ["listing", "image-translate", "skill-hub"],
-    "技术助理": ["agents", "terminal", "servmon", "brain", "tools", "skill-hub"],
-    "客服":     ["brain"],
+    "技术助理": ["tools", "skill-hub"],
+    "客服":     [],
 }
 
 

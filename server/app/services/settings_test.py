@@ -10,17 +10,20 @@ click — saves them from typing paths by hand.
 """
 from __future__ import annotations
 
+import asyncio
+import logging
 import json
 import os
 import shutil
 import sqlite3
-import socket
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 import httpx
+
+logger = logging.getLogger("ivyea.services.settings_test")
 
 _WINDOWS = sys.platform == "win32"
 
@@ -29,7 +32,9 @@ _WINDOWS = sys.platform == "win32"
 # Helpers
 # ---------------------------------------------------------------------------
 
-_DEFAULT_TIMEOUT = 8.0
+# Generous enough for slow/proxied client networks (Windows behind Clash/VPN can
+# take >8s to reach api.apimart.ai etc.). A dead host still fails fast at connect.
+_DEFAULT_TIMEOUT = 20.0
 
 
 def _ok(detail: str = "可用") -> Dict[str, Any]:
@@ -50,48 +55,6 @@ def _hub_get(key: str) -> str:
 # ---------------------------------------------------------------------------
 # Probe handlers
 # ---------------------------------------------------------------------------
-
-async def _probe_apimart(key: str) -> Dict[str, Any]:
-    if not key:
-        return _err("未填写")
-    base = (_hub_get("apimart_base") or "https://api.apimart.ai/v1").rstrip("/")
-    try:
-        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
-            r = await c.get(f"{base}/models", headers={"Authorization": f"Bearer {key}"})
-        if r.status_code == 200:
-            try:
-                data = r.json()
-                models = data.get("data") or data.get("models") or []
-                n = len(models) if isinstance(models, list) else 0
-                return _ok(f"密钥有效（可见 {n} 个模型）" if n else "密钥有效")
-            except Exception:
-                return _ok("HTTP 200")
-        if r.status_code in (401, 403):
-            return _err(f"鉴权失败 (HTTP {r.status_code})，检查密钥是否过期或额度耗尽")
-        return _err(f"HTTP {r.status_code}：{r.text[:120]}")
-    except httpx.ConnectError:
-        return _err("连接失败（DNS / 网络 / 防火墙）")
-    except httpx.TimeoutException:
-        return _err(f"超时（>{_DEFAULT_TIMEOUT}s）")
-    except Exception as e:
-        return _err(f"异常：{e}")
-
-
-async def _probe_apimart_base(url: str) -> Dict[str, Any]:
-    if not url:
-        return _err("未填写")
-    if not url.startswith("http"):
-        return _err("应以 http(s):// 开头")
-    try:
-        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
-            r = await c.get(url.rstrip("/") + "/models", headers={"Authorization": "Bearer test"})
-        # Even 401 means the endpoint is reachable and OpenAI-compatible.
-        if r.status_code in (200, 401, 403):
-            return _ok(f"端点可达 (HTTP {r.status_code})")
-        return _err(f"HTTP {r.status_code}")
-    except Exception as e:
-        return _err(f"无法连接：{e}")
-
 
 async def _probe_sorftime(key: str) -> Dict[str, Any]:
     if not key:
@@ -115,7 +78,7 @@ async def _probe_sorftime(key: str) -> Dict[str, Any]:
                 try:
                     body = json.loads(line[5:].strip())
                 except Exception:
-                    pass
+                    logger.debug("json.loads 失败（旁路，已忽略）", exc_info=True)
         if body is None:
             return _err("响应解析失败")
         if "error" in body:
@@ -148,7 +111,7 @@ async def _probe_sif(key: str) -> Dict[str, Any]:
                 try:
                     body = json.loads(line[5:].strip())
                 except Exception:
-                    pass
+                    logger.debug("json.loads 失败（旁路，已忽略）", exc_info=True)
         if body is None:
             try:
                 body = r.json()
@@ -165,19 +128,32 @@ async def _probe_sif(key: str) -> Dict[str, Any]:
 async def _probe_sellersprite(key: str) -> Dict[str, Any]:
     if not key:
         return _err("未填写")
+    # SellerSprite's open platform is an MCP server (not REST) — connect the same
+    # way the data pipeline does (mcp.sellersprite.com/mcp?secret-key=...), and
+    # confirm tools/list answers. (The REST endpoint returns HTTP 200 even when
+    # unauthorized, so checking the MCP is both correct and matches real usage.)
+    from app.services.sellersprite_service import parse_sse
+    url = "https://mcp.sellersprite.com/v2/mcp"
+    headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", "secret-key": key}
     try:
         async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
-            r = await c.post(
-                "https://api.sellersprite.com/v1/traffic/keyword",
-                json={"keyword": "test", "marketplace": "US"},
-                headers={"Content-Type": "application/json", "secret-key": key},
-            )
-        if r.status_code == 200:
-            return _ok("密钥有效")
-        if r.status_code in (401, 403):
-            return _err("密钥无效或无权限")
-        return _err(f"HTTP {r.status_code}")
-    except Exception as e:
+            from app.services.sellersprite_service import _initialize
+            await _initialize(c, key)
+            r = await c.post(url, headers=headers,
+                             json={"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+        body = parse_sse(r.text)
+        tools = (body.get("result") or {}).get("tools") or []
+        names = [t.get("name") for t in tools if isinstance(t, dict)]
+        # An invalid key still answers tools/list — but with a single
+        # `secret_invalid`("密钥不合法") tool instead of the real toolset.
+        if "secret_invalid" in names:
+            return _err("密钥不合法（卖家精灵 MCP 拒绝该 key）")
+        if tools:
+            return _ok(f"MCP 已连接（{len(tools)} 个工具可用）")
+        if body.get("error"):
+            return _err(f"MCP 错误：{str(body['error'])[:150]}")
+        return _err("MCP 未返回工具，请检查 key 或开通的接口权限")
+    except Exception as e:  # noqa: BLE001
         return _err(str(e)[:200])
 
 
@@ -227,6 +203,30 @@ async def _probe_url(url: str, *, label: str = "URL") -> Dict[str, Any]:
         return _err(f"超时（>{_DEFAULT_TIMEOUT}s）")
     except Exception as e:
         return _err(f"{label} 检测失败：{e}")
+
+
+async def _probe_ivyea_agent(url: str) -> Dict[str, Any]:
+    if not url:
+        return _err("未填写")
+    if not url.startswith(("http://", "https://")):
+        return _err("应以 http(s):// 开头")
+    headers: dict[str, str] = {}
+    token = _hub_get("ivyea_agent_token")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
+            r = await c.get(url.rstrip("/") + "/health", headers=headers)
+        if r.status_code == 200:
+            data = r.json()
+            version = data.get("version") or ""
+            cards = (data.get("knowledge") or {}).get("cards")
+            return _ok(f"已连接 IvyeaAgent {version} · 知识卡 {cards}")
+        if r.status_code in (401, 403):
+            return _err("Token 不正确或服务要求认证")
+        return _err(f"HTTP {r.status_code}")
+    except Exception as e:
+        return _err(f"连接失败：{e}")
 
 
 def _probe_bin(path: str) -> Dict[str, Any]:
@@ -350,7 +350,7 @@ async def _probe_feishu_app() -> Dict[str, Any]:
         if not token:
             return _err("返回中没有 tenant_access_token")
         if not chat_id:
-            return _ok(f"App 凭证有效（tenant_token 已获取）；未填 Chat ID，无法测试消息发送")
+            return _ok("App 凭证有效（tenant_token 已获取）；未填 Chat ID，无法测试消息发送")
         # Try send a test message to chat_id
         async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
             r = await c.post(
@@ -375,16 +375,37 @@ async def _probe_feishu_app() -> Dict[str, Any]:
 # Public dispatch
 # ---------------------------------------------------------------------------
 
+async def _probe_image_gen(base: str = "") -> Dict[str, Any]:
+    """生图接口通不通：只查 {base}/models，不真出图（出一张要花钱、要一分钟）。"""
+    base = (base or _hub_get("image_base_url")).strip()
+    key = _hub_get("image_api_key").strip()
+    if not base:
+        return _err("未填写接口地址")
+    if not key:
+        return _err("未填写 API Key")
+    try:
+        async with httpx.AsyncClient(timeout=_DEFAULT_TIMEOUT) as c:
+            r = await c.get(base.rstrip("/") + "/models",
+                            headers={"Authorization": f"Bearer {key}"})
+        if r.status_code == 200:
+            return _ok(f"接口可达（{base}）")
+        if r.status_code in (401, 403):
+            return _err("Key 不正确或无权限")
+        if r.status_code == 404:
+            return _ok("接口可达，但无 /models（404）；若支持 /images/generations 仍可用")
+        return _err(f"HTTP {r.status_code}")
+    except Exception as e:  # noqa: BLE001
+        return _err(f"连接失败：{str(e)[:120]}")
+
+
 async def test_value(key: str, value: Optional[str]) -> Dict[str, Any]:
     """Test one setting. `value` is the in-flight (unsaved) value; when
-    None or empty, falls back to the persisted value."""
+    None or empty, falls back to the persisted value.
+
+    模型这类成组的配置走真实调用，用的是**已保存**的值：先保存再测。"""
     val = value.strip() if value else _hub_get(key)
 
     # Map keys to probes
-    if key == "apimart_key":
-        return await _probe_apimart(val)
-    if key == "apimart_base":
-        return await _probe_apimart_base(val)
     if key == "sorftime_key":
         return await _probe_sorftime(val)
     if key == "sif_key":
@@ -395,17 +416,18 @@ async def test_value(key: str, value: Optional[str]) -> Dict[str, Any]:
         return await _probe_ruiguan(val)
     if key == "openai_api_key":
         return await _probe_openai(val)
+    if key in ("ivyea_agent_url", "ivyea_agent_token"):
+        return await _probe_ivyea_agent(_hub_get("ivyea_agent_url") or "http://127.0.0.1:8765")
 
-    if key == "imgflow_url":
-        # imgflow's root may not respond to GET; try /api/health or /
-        if not val:
-            return _err("未填写")
-        for path in ("/api/health", "/"):
-            res = await _probe_url(val.rstrip("/") + path, label="imgflow")
-            if res["ok"]:
-                return res
-        return res  # last one
-    if key in ("dashboard_url", "terminal_url"):
+    # Text-provider configs → real round-trip through the saved config.
+    if key in ("ivyea_agent_provider", "ivyea_agent_model", "ivyea_agent_api_key", "ivyea_agent_base_url"):
+        return await _probe_ivyea_agent(_hub_get("ivyea_agent_url") or "http://127.0.0.1:8765")
+    if key == "image_base_url":
+        return await _probe_image_gen(base=val)
+    if key in ("image_api_key", "image_model"):
+        return await _probe_image_gen()
+
+    if key == "terminal_url":
         return await _probe_url(val)
 
     if key == "alert_webhook":
@@ -414,7 +436,7 @@ async def test_value(key: str, value: Optional[str]) -> Dict[str, Any]:
         # Test the whole bundle together — single field alone isn't useful.
         return await _probe_feishu_app()
 
-    if key in ("hermes_bin", "codex_bin", "claude_bin", "kiro_cli_bin", "gbrain_bin"):
+    if key in ("hermes_bin", "codex_bin", "claude_bin", "kiro_cli_bin"):
         return _probe_bin(val)
     if key.endswith("_db"):
         return _probe_db(val)
@@ -423,7 +445,44 @@ async def test_value(key: str, value: Optional[str]) -> Dict[str, Any]:
     if key in ("hermes_node_bin", "bun_bin"):
         return _probe_dir(val)
 
-    return _err(f"未知配置项：{key}")
+    # 兜底：没有专门在线测试的项也给出清楚结果，不再吓人地报"未知配置项"。
+    if not val:
+        return _err("未配置（留空）")
+    return _ok("已保存（此项无在线测试，保存即生效）")
+
+
+# 一键自检：对每个已配置项跑真实在线测试，让管理员一眼看清"配了但用不了"的项。
+_SELF_CHECK_KEYS = [
+    ("image_base_url", "生图接口"),
+    ("ivyea_agent_url", "IvyeaAgent 本地服务"),
+    ("sorftime_key", "Sorftime Key"),
+    ("sif_key", "SIF Key"),
+    ("sellersprite_key", "卖家精灵 Key"),
+    ("alert_webhook", "告警 Webhook"),
+]
+
+
+async def self_check() -> Dict[str, Any]:
+    """Run the real online test for every *configured* item; return a matrix so
+    the admin sees green/red per item (no more 'saved but errors at runtime')."""
+    async def _one(key: str, label: str) -> Dict[str, Any]:
+        if not _hub_get(key):
+            return {"key": key, "label": label, "status": "skip", "detail": "未配置"}
+        try:
+            res = await test_value(key, None)
+        except Exception as e:  # noqa: BLE001
+            res = _err(str(e)[:160])
+        return {"key": key, "label": label,
+                "status": "ok" if res.get("ok") else "err", "detail": res.get("detail", "")}
+
+    results = list(await asyncio.gather(*[_one(k, lbl) for k, lbl in _SELF_CHECK_KEYS]))
+    return {
+        "results": results,
+        "ok": sum(1 for r in results if r["status"] == "ok"),
+        "err": sum(1 for r in results if r["status"] == "err"),
+        "skip": sum(1 for r in results if r["status"] == "skip"),
+        "total": len(results),
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -455,7 +514,7 @@ def autodetect() -> Dict[str, Any]:
 
     # --- CLIs (try PATH lookup then common locations) ---
     for name, key in (("hermes", "hermes_bin"), ("codex", "codex_bin"),
-                      ("kiro-cli", "kiro_cli_bin"), ("gbrain", "gbrain_bin")):
+                      ("kiro-cli", "kiro_cli_bin")):
         if current.get(key):
             continue
         w = shutil.which(name)

@@ -6,10 +6,28 @@
  * Pure functions + one presentational React component — no app state.
  */
 import React from "react";
+import { openLightbox } from "./lightbox";
+import { citationSourceLabel, parseCitationSource, requestOpenSource } from "./citationSource";
+import { saveText } from "./saveBlob";
 
 // ─── Markdown → React ─────────────────────────────────────────────────────────
 
-export function MarkdownReport({ text }: { text: string }) {
+/**
+ * ⚠️ 导出的是 `React.memo` 包过的版本（见文件末尾的 `MarkdownReport`）。
+ * 流式对话里父组件每帧重渲染一次，不 memo 的话**每一轮**的整篇 markdown 都会
+ * 跟着重新解析 —— 长报告下这是每秒几十次的整页重排。text 没变就别重算。
+ */
+/** 多源交叉验证表的「一致性」一列按结论上色。只认这一列，别的表里碰巧出现「一致」两个字不受影响。 */
+function verdictTone(header: string | undefined, cell: string): string {
+  if ((header || "").trim() !== "一致性") return "";
+  const c = cell.trim();
+  if (c.startsWith("差异大")) return " md-v-bad";
+  if (c.startsWith("有出入")) return " md-v-warn";
+  if (c.startsWith("一致")) return " md-v-good";
+  return " md-v-muted";
+}
+
+function MarkdownReportImpl({ text }: { text: string }) {
   if (!text) return null;
   const lines = text.split("\n");
   const elements: React.ReactNode[] = [];
@@ -27,9 +45,9 @@ export function MarkdownReport({ text }: { text: string }) {
         i++;
       }
       elements.push(
-        <pre key={i} style={{ background: "var(--bg3)", border: "1px solid var(--b)", borderRadius: 6, padding: "10px 14px", overflowX: "auto", fontSize: "0.88em", lineHeight: 1.65, margin: "10px 0" }}>
-          {lang && <div style={{ fontSize: "0.8em", color: "var(--t3)", marginBottom: 6, letterSpacing: ".06em" }}>{lang}</div>}
-          <code style={{ whiteSpace: "pre", display: "block" }}>{codeLines.join("\n")}</code>
+        <pre key={i} className="md-pre">
+          {lang && <div className="md-pre-lang">{lang}</div>}
+          <code className="md-code">{codeLines.join("\n")}</code>
         </pre>
       );
       i++;
@@ -45,12 +63,12 @@ export function MarkdownReport({ text }: { text: string }) {
         i++;
       }
       elements.push(
-        <div key={i} style={{ overflowX: "auto", margin: "10px 0" }}>
-          <table style={{ borderCollapse: "collapse", width: "100%", fontSize: "0.9em" }}>
+        <div key={i} className="md-table-wrap">
+          <table className="md-table">
             <thead>
               <tr>
                 {headers.map((h, hi) => (
-                  <th key={hi} style={{ textAlign: "left", padding: "6px 12px", borderBottom: "2px solid var(--acc)", color: "var(--t)", fontWeight: 600, whiteSpace: "nowrap" }}>
+                  <th key={hi} className="md-th">
                     {renderInline(h)}
                   </th>
                 ))}
@@ -58,9 +76,9 @@ export function MarkdownReport({ text }: { text: string }) {
             </thead>
             <tbody>
               {rows.map((row, ri) => (
-                <tr key={ri} style={{ borderBottom: "1px solid var(--b)" }}>
+                <tr key={ri} className="md-tr">
                   {row.map((cell, ci) => (
-                    <td key={ci} style={{ padding: "6px 12px", color: "var(--t2)", verticalAlign: "top" }}>
+                    <td key={ci} className={"md-td" + verdictTone(headers[ci], cell)}>
                       {renderInline(cell)}
                     </td>
                   ))}
@@ -73,29 +91,36 @@ export function MarkdownReport({ text }: { text: string }) {
       continue;
     }
 
+    const only = soleImage(line);
+    if (only) {
+      elements.push(mdImage(only.src, only.alt, i, true));
+      i++;
+      continue;
+    }
+
     if (line.startsWith("# ")) {
-      elements.push(<h1 key={i} style={{ fontSize: 17, fontWeight: 700, margin: "0 0 12px", color: "var(--t)", borderBottom: "2px solid var(--acc)", paddingBottom: 8 }}>{line.slice(2)}</h1>);
+      elements.push(<h1 key={i} className="md-h1">{line.slice(2)}</h1>);
     } else if (line.startsWith("## ")) {
-      elements.push(<h2 key={i} style={{ fontSize: 14, fontWeight: 600, margin: "18px 0 8px", color: "var(--t)" }}>{line.slice(3)}</h2>);
+      elements.push(<h2 key={i} className="md-h2">{line.slice(3)}</h2>);
     } else if (line.startsWith("### ")) {
-      elements.push(<h3 key={i} style={{ fontSize: 13, fontWeight: 600, margin: "12px 0 6px", color: "var(--t2)" }}>{line.slice(4)}</h3>);
+      elements.push(<h3 key={i} className="md-h3">{line.slice(4)}</h3>);
     } else if (line.startsWith("> ")) {
       elements.push(
-        <div key={i} style={{ borderLeft: "3px solid var(--acc)", paddingLeft: 12, margin: "6px 0", color: "var(--t2)", fontStyle: "italic", lineHeight: 1.7 }}>
+        <div key={i} className="md-quote">
           {renderInline(line.slice(2))}
         </div>
       );
     } else if (line.startsWith("- ") || line.startsWith("* ")) {
-      elements.push(<div key={i} style={{ paddingLeft: 16, lineHeight: 1.7, display: "flex", gap: 8 }}><span style={{ color: "var(--acc)", flexShrink: 0 }}>•</span><span>{renderInline(line.slice(2))}</span></div>);
+      elements.push(<div key={i} className="md-li"><span className="md-bullet">•</span><span>{renderInline(line.slice(2))}</span></div>);
     } else if (/^\d+\. /.test(line)) {
       const num = line.match(/^(\d+)\. /)?.[1] ?? "";
-      elements.push(<div key={i} style={{ paddingLeft: 16, lineHeight: 1.7, display: "flex", gap: 8 }}><span style={{ color: "var(--t3)", flexShrink: 0, minWidth: 18 }}>{num}.</span><span>{renderInline(line.replace(/^\d+\. /, ""))}</span></div>);
+      elements.push(<div key={i} className="md-li"><span className="md-num">{num}.</span><span>{renderInline(line.replace(/^\d+\. /, ""))}</span></div>);
     } else if (line.startsWith("---") || line.startsWith("===")) {
-      elements.push(<hr key={i} style={{ border: "none", borderTop: "1px solid var(--b)", margin: "14px 0" }} />);
+      elements.push(<hr key={i} className="md-hr" />);
     } else if (line.trim() === "") {
-      elements.push(<div key={i} style={{ height: 6 }} />);
+      elements.push(<div key={i} className="md-gap" />);
     } else {
-      elements.push(<div key={i} style={{ lineHeight: 1.8 }}>{renderInline(line)}</div>);
+      elements.push(<div key={i} className="md-p">{renderInline(line)}</div>);
     }
 
     i++;
@@ -104,23 +129,148 @@ export function MarkdownReport({ text }: { text: string }) {
   return <>{elements}</>;
 }
 
+export const MarkdownReport = React.memo(MarkdownReportImpl);
+
 function parseCells(line: string): string[] {
   return line.split("|").slice(1, -1).map((c) => c.trim());
 }
 
+/**
+ * 只放行能安全塞进 src/href 的协议。模型的输出等同于外部输入 ——
+ * `javascript:` 之类的伪协议必须在这里挡掉，不能指望调用方记得过滤。
+ */
+function safeUrl(raw: string): string {
+  const u = (raw || "").trim();
+  if (/^https?:\/\//i.test(u)) return u;
+  if (/^data:image\//i.test(u)) return u;
+  if (u.startsWith("/")) return u;   // 本站相对路径
+  return "";
+}
+
+const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|avif)(\?|#|$)/i;
+
+/** 这个地址看着是不是一张图 —— 决定裸链接渲染成图还是渲染成链接。 */
+function looksLikeImage(url: string): boolean {
+  return /^data:image\//i.test(url) || IMG_EXT.test(url);
+}
+
+/**
+ * 点开正文里的图看原图。同一块内容里的图算一组，可以左右翻。
+ *
+ * 「同一块」靠往上找最近的、装着多张图的祖先来定 —— 渲染器返回的是 fragment，
+ * 没有自己的根容器，消费方(任务台 / 各板块报告)的外层类名也各不一样，硬编码
+ * 选择器迟早漏掉一处。
+ */
+function openImageGroup(el: HTMLImageElement): void {
+  let scope: HTMLElement = el;
+  for (let n: HTMLElement | null = el.parentElement, hop = 0; n && hop < 6; n = n.parentElement, hop++) {
+    if (n.querySelectorAll("img.md-img").length > 1) { scope = n; break; }
+  }
+  const all = scope === el ? [el]
+    : [...scope.querySelectorAll<HTMLImageElement>("img.md-img")];
+  openLightbox(all.map((n) => ({ src: n.currentSrc || n.src, alt: n.alt })),
+               Math.max(all.indexOf(el), 0));
+}
+
+/**
+ * 正文里的图片。点图看原图；右上角那枚角标带 `data-md-img`，是给任务台用的 ——
+ * 它在容器上挂一个委托点击，点一下就把这张图收进输入框当下一轮的原图。
+ *
+ * 角标默认不显示，由消费方的 CSS 决定要不要露出来(见 workbench.css 里
+ * `.cc-answer .md-img-pick`)。渲染器自己仍然不认识任务台：它只负责把钩子留在
+ * DOM 上，谁想用谁自己接。
+ *
+ * ⚠️ `data-md-img` 只挂在角标上，不能挂回 `<img>`：挂上去的话点图会同时触发
+ * 「看原图」和容器上那个「收进输入框」的委托，一次点击干两件事。
+ */
+function mdImage(src: string, alt: string, key: React.Key, block: boolean): React.ReactNode {
+  const img = (
+    <img
+      key="img"
+      className={block ? "md-img md-img-block" : "md-img"}
+      src={src}
+      alt={alt || "生成的图片"}
+      loading="lazy"
+      /* 配图来自第三方站点，带 Referer 会被防盗链挡掉（实测百度百科图床带
+         Referer 直接 403、不带就 200）。图裂了整段回答就毁了，一律不发来源。 */
+      referrerPolicy="no-referrer"
+      title="点击查看原图"
+      onClick={(e) => openImageGroup(e.currentTarget)}
+    />
+  );
+  const pick = (
+    <button
+      key="pick"
+      type="button"
+      className="md-img-pick"
+      data-md-img={src}
+      title="用作下一轮的原图"
+      aria-label="用作下一轮的原图"
+    >
+      ⤴
+    </button>
+  );
+  return (
+    <span key={key} className={block ? "md-figure" : "md-img-wrap"}>
+      {img}
+      {pick}
+    </span>
+  );
+}
+
+/** 整行只有一张图时按大图渲染 —— 出的图挤成一行文字里的小方块等于没出。 */
+function soleImage(line: string): { src: string; alt: string } | null {
+  const t = line.trim();
+  const md = t.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
+  if (md) {
+    const src = safeUrl(md[2]);
+    return src ? { src, alt: md[1] } : null;
+  }
+  const src = safeUrl(t);
+  return src && looksLikeImage(src) && !/\s/.test(t) ? { src, alt: "" } : null;
+}
+
 function renderInline(text: string): React.ReactNode {
   const parts: React.ReactNode[] = [];
-  const re = /\*\*(.+?)\*\*|`(.+?)`|\*(.+?)\*/g;
+  //  ![alt](src) | [text](href) | **粗** | `码` | *斜* | 裸链接 | 站内来源协议
+  //
+  // 最后那一组是引用来源里的 `ivyea://` / `ivyea-upload://`：它们在互联网上没有原文，
+  // 原文在系统里。不放行进 href（那是伪协议防线，不能开口子），而是渲染成一个
+  // 「查看原文」按钮，由 Console 去站内取。见 lib/citationSource。
+  const re = /!\[([^\]]*)\]\(([^)\s]+)\)|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|`(.+?)`|\*(.+?)\*|(https?:\/\/[^\s<>"'）】]+)|((?:ivyea|ivyea-upload):\/\/[^\s<>"'）】]+)/g;
   let last = 0;
   let m: RegExpExecArray | null;
   while ((m = re.exec(text)) !== null) {
     if (m.index > last) parts.push(text.slice(last, m.index));
-    if (m[1] !== undefined) {
-      parts.push(<strong key={m.index} style={{ color: "var(--t)", fontWeight: 600 }}>{m[1]}</strong>);
-    } else if (m[2] !== undefined) {
-      parts.push(<code key={m.index} style={{ background: "var(--bg3)", padding: "1px 5px", borderRadius: 3, fontSize: "0.88em", border: "1px solid var(--b)" }}>{m[2]}</code>);
-    } else if (m[3] !== undefined) {
-      parts.push(<em key={m.index} style={{ color: "var(--t2)", fontStyle: "italic" }}>{m[3]}</em>);
+    if (m[2] !== undefined) {
+      const src = safeUrl(m[2]);
+      parts.push(src ? mdImage(src, m[1], m.index, false) : m[0]);
+    } else if (m[4] !== undefined) {
+      const href = safeUrl(m[4]);
+      parts.push(href
+        ? <a key={m.index} className="md-a" href={href} target="_blank" rel="noreferrer noopener">{m[3]}</a>
+        : m[3]);
+    } else if (m[5] !== undefined) {
+      parts.push(<strong key={m.index} style={{ color: "var(--t)", fontWeight: 600 }}>{m[5]}</strong>);
+    } else if (m[6] !== undefined) {
+      parts.push(<code key={m.index} style={{ background: "var(--bg3)", padding: "1px 5px", borderRadius: 3, fontSize: "0.88em", border: "1px solid var(--b)" }}>{m[6]}</code>);
+    } else if (m[7] !== undefined) {
+      parts.push(<em key={m.index} style={{ color: "var(--t2)", fontStyle: "italic" }}>{m[7]}</em>);
+    } else if (m[8] !== undefined) {
+      // 裸地址：图就直接显示成图（模型经常只甩一个 URL 就不管了），其余变成可点链接。
+      const href = safeUrl(m[8]);
+      if (!href) parts.push(m[8]);
+      else if (looksLikeImage(href)) parts.push(mdImage(href, "", m.index, false));
+      else parts.push(<a key={m.index} className="md-a" href={href} target="_blank" rel="noreferrer noopener">{m[8]}</a>);
+    } else if (m[9] !== undefined) {
+      // 站内来源：不显示原始 URI —— `ivyea-upload://up-20260713-…/knowledge-….md`
+      // 对用户没有任何意义，它杵在屏幕上本身就是这个 bug 的一部分。
+      const src = parseCitationSource(m[9]);
+      parts.push(src
+        ? <button key={m.index} type="button" className="md-cite"
+                  onClick={() => requestOpenSource(src)}
+                  title={m[9]}>{citationSourceLabel(src)}</button>
+        : m[9]);
     }
     last = m.index + m[0].length;
   }
@@ -131,13 +281,7 @@ function renderInline(text: string): React.ReactNode {
 // ─── Download utility ─────────────────────────────────────────────────────────
 
 export function triggerDownload(content: string, filename: string, mime: string) {
-  const blob = new Blob([content], { type: mime });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  a.click();
-  URL.revokeObjectURL(url);
+  saveText(content, filename, mime);
 }
 
 // ─── Fenced ```csv block extraction ───────────────────────────────────────────
@@ -285,6 +429,8 @@ export function markdownToHtmlPage(text: string, page: HtmlPageMeta): string {
   ul li::marker{color:#16a34a}
   blockquote{border-left:3px solid #16a34a;padding:6px 0 6px 16px;color:#6b7280;font-style:italic;margin:10px 0;background:#f0fdf4;border-radius:0 4px 4px 0}
   hr{border:none;border-top:1px solid #e5e7eb;margin:20px 0}
+  .md-img{max-width:100%;border-radius:8px;border:1px solid #e5e7eb;margin:10px 0}
+  a{color:#16a34a}
   code{background:#f0fdf4;padding:2px 6px;border-radius:4px;font-family:'JetBrains Mono','Fira Code',monospace;font-size:0.87em;color:#166534;border:1px solid #bbf7d0}
   pre{background:#f8fafb;border:1px solid #e5e7eb;border-radius:8px;padding:14px 18px;overflow-x:auto;margin:14px 0}
   pre .lang{font-size:10px;color:#9ca3af;letter-spacing:.06em;margin-bottom:8px;text-transform:uppercase}
@@ -489,7 +635,17 @@ function buildChartInitJs(specs: HtmlChartSpec[]): string {
 }
 
 function inlineToHtml(text: string): string {
+  // 先转义再替换：URL 里的 & 变成 &amp; 正是属性里该有的写法。
+  // 图片和链接要跟屏幕上看到的一致 —— 导出的报告里图不能丢。
   return esc(text)
+    .replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (whole, alt: string, src: string) => {
+      const u = safeUrl(src.replace(/&amp;/g, "&"));
+      return u ? `<img class="md-img" src="${esc(u)}" alt="${alt}" />` : whole;
+    })
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (whole, label: string, href: string) => {
+      const u = safeUrl(href.replace(/&amp;/g, "&"));
+      return u ? `<a href="${esc(u)}" target="_blank" rel="noreferrer noopener">${label}</a>` : whole;
+    })
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/\*(.+?)\*/g, "<em>$1</em>")
     .replace(/`(.+?)`/g, "<code>$1</code>");

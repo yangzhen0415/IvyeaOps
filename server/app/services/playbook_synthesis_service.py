@@ -4,32 +4,28 @@ Sibling of ``ai_synthesis_service`` but with a different deliverable: instead of
 a market-research report it produces a *copy-ready, on-site-only (纯白帽) launch
 playbook* for a given product + target price.
 
-Reuses the low-level streaming / fallback machinery from ``ai_synthesis_service``
-(CLI runners, apimart, deepseek, provider chain) — only the prompts and the two
+Reuses the low-level streaming machinery from ``ai_synthesis_service`` — only the prompts and the two
 public generators are new.
 
 Two entry points, mirroring the market module:
-  • ``synthesize_native``  — Hermes calls the Sorftime MCP tools itself, then
-                              writes the playbook in one pass (preferred).
-  • ``synthesize``         — fallback: caller pre-fetches Sorftime data, we feed
-                              it to the provider chain (deepseek / apimart / CLI).
+  • ``synthesize_native``  — ivyea-agent calls the Sorftime MCP tools itself,
+                              then writes the playbook in one pass (preferred).
+  • ``synthesize``         — fallback: caller pre-fetches the selected source, we feed
+                              it to the main brain.
 """
 from __future__ import annotations
 
-import json
 from typing import Any, AsyncGenerator, Dict
 
 from app.services.ai_synthesis_service import (
-    _text_provider_chain,
-    _try_apimart,
-    _try_assistant,
-    _try_cli,
-    _try_deepseek,
+    _NATIVE_SYSTEM,
+    _stream_or_error,
+    run_ivyea_native,
 )
 
-# ── Sorftime data-collection instructions (Hermes-native only) ────────────────
-# Identical tool sequence to the market module, so hermes gathers the same rich
-# category / competitor / review / CPC data the playbook reasons over.
+# ── Sorftime data-collection instructions (MCP-native path only) ──────────────
+# Identical tool sequence to the market module, so the agent gathers the same
+# rich category / competitor / review / CPC data the playbook reasons over.
 
 _COLLECT_KEYWORD = """## 第一阶段：数据采集（必须全部完成，不得跳过任何一步）
 
@@ -37,25 +33,25 @@ _COLLECT_KEYWORD = """## 第一阶段：数据采集（必须全部完成，不�
 
 你的工具列表中有 `mcp_sorftime_*` 系列工具，请**严格按顺序**依次调用：
 
-**步骤 1** — `mcp_sorftime_keyword_detail`  参数 keyword="__QUERY__", keywordSupportSite="__MKT__"
+**步骤 1** — `mcp_sorftime_keyword_detail`  参数 keyword="__QUERY__", keyword_support_site="__MKT__"
   目的：月搜索量、CPC、转化率等核心指标（用于广告竞价与流量判断）
-**步骤 2** — `mcp_sorftime_keyword_trend`  参数 keyword="__QUERY__", keywordSupportSite="__MKT__"
+**步骤 2** — `mcp_sorftime_keyword_trend`  参数 keyword="__QUERY__", keyword_support_site="__MKT__"
   目的：12个月搜索趋势（用于上架时机与备货节奏）
-**步骤 3** — `mcp_sorftime_keyword_extends`  参数 keyword="__QUERY__", keywordSupportSite="__MKT__"
+**步骤 3** — `mcp_sorftime_keyword_extends`  参数 keyword="__QUERY__", keyword_support_site="__MKT__"
   目的：长尾词扩展（用于自然流量关键词布局与广告分组）
-**步骤 4** — `mcp_sorftime_keyword_search_results`  参数 keyword="__QUERY__", keywordSupportSite="__MKT__"
+**步骤 4** — `mcp_sorftime_keyword_search_results`  参数 keyword="__QUERY__", keyword_support_site="__MKT__"
   目的：首页竞品格局；**记录返回结果中前2个产品的 asin 字段，步骤9、10要用**
-**步骤 5** — `mcp_sorftime_category_search_from_product_name`  参数 productName="__QUERY__", amzSite="__MKT__"
-  目的：品类节点；**记录返回的 nodeid 字段，步骤6要用**
-**步骤 6** — `mcp_sorftime_category_report`  参数 nodeId=<步骤5的nodeid>, amzSite="__MKT__"
+**步骤 5** — `mcp_sorftime_category_search_from_product_name`  参数 product_name="__QUERY__", amz_site="__MKT__"
+  目的：品类节点；**记录返回的 node_id 字段，步骤6要用**
+**步骤 6** — `mcp_sorftime_category_report`  参数 node_id=<步骤5的node_id>, amz_site="__MKT__"
   目的：该品类 TOP100 产品（价格带分布、销量分布、评论门槛、垄断度）
-**步骤 7** — `mcp_sorftime_similar_product_feature`  参数 productName="__QUERY__", amzSite="__MKT__"
+**步骤 7** — `mcp_sorftime_similar_product_feature`  参数 product_name="__QUERY__", amz_site="__MKT__"
   目的：同类产品共性特征与差异点（用于差异化卖点）
-**步骤 8** — `mcp_sorftime_potential_product`  参数 searchName="__QUERY__", amzSite="__MKT__"
+**步骤 8** — `mcp_sorftime_potential_product`  参数 search_name="__QUERY__", amz_site="__MKT__"
   目的：潜力产品列表
-**步骤 9** — `mcp_sorftime_product_detail`  参数 asin=<步骤4第1个ASIN>, amzSite="__MKT__"
+**步骤 9** — `mcp_sorftime_product_detail`  参数 asin=<步骤4第1个ASIN>, amz_site="__MKT__"
   目的：首页第一名竞品详情（价格/评分/评论数/卖点）
-**步骤 10** — `mcp_sorftime_product_detail`  参数 asin=<步骤4第2个ASIN>, amzSite="__MKT__"
+**步骤 10** — `mcp_sorftime_product_detail`  参数 asin=<步骤4第2个ASIN>, amz_site="__MKT__"
   目的：首页第二名竞品详情
 """
 
@@ -65,21 +61,21 @@ _COLLECT_ASIN = """## 第一阶段：数据采集（必须全部完成，不得�
 
 你的工具列表中有 `mcp_sorftime_*` 系列工具，请**严格按顺序**依次调用：
 
-**步骤 1** — `mcp_sorftime_product_report`  参数 asin="__QUERY__", amzSite="__MKT__"
+**步骤 1** — `mcp_sorftime_product_detail`  参数 asin="__QUERY__", amz_site="__MKT__"
   目的：对标竞品画像、月销量、价格、评分、BSR
-**步骤 2** — `mcp_sorftime_product_trend`  参数 asin="__QUERY__", amzSite="__MKT__"
+**步骤 2** — `mcp_sorftime_product_trend`  参数 asin="__QUERY__", amz_site="__MKT__"
   目的：最近12个月销量与价格趋势
-**步骤 3** — `mcp_sorftime_product_traffic_terms`  参数 asin="__QUERY__", amzSite="__MKT__"
+**步骤 3** — `mcp_sorftime_product_traffic_terms`  参数 asin="__QUERY__", amz_site="__MKT__"
   目的：该竞品主要流量词；**记录搜索量最大的关键词，步骤6、7要用**
-**步骤 4** — `mcp_sorftime_product_reviews`  参数 asin="__QUERY__", amzSite="__MKT__"
+**步骤 4** — `mcp_sorftime_product_reviews`  参数 asin="__QUERY__", amz_site="__MKT__"
   目的：好评/差评分布与高频痛点（用于差异化与补评策略）
-**步骤 5** — `mcp_sorftime_product_variations`  参数 asin="__QUERY__", amzSite="__MKT__"
+**步骤 5** — `mcp_sorftime_product_variations`  参数 asin="__QUERY__", amz_site="__MKT__"
   目的：变体结构与各变体销量占比
-**步骤 6** — `mcp_sorftime_keyword_detail`  参数 keyword=<步骤3最大流量词>, keywordSupportSite="__MKT__"
+**步骤 6** — `mcp_sorftime_keyword_detail`  参数 keyword=<步骤3最大流量词>, keyword_support_site="__MKT__"
   目的：主流量词月搜索量、CPC、竞争强度
-**步骤 7** — `mcp_sorftime_keyword_search_results`  参数 keyword=<步骤3最大流量词>, keywordSupportSite="__MKT__"
+**步骤 7** — `mcp_sorftime_keyword_search_results`  参数 keyword=<步骤3最大流量词>, keyword_support_site="__MKT__"
   目的：主流量词首页竞品格局与价格带
-**步骤 8** — `mcp_sorftime_competitor_product_keywords`  参数 asin="__QUERY__", keywordSupportSite="__MKT__"
+**步骤 8** — `mcp_sorftime_competitor_product_keywords`  参数 asin="__QUERY__", keyword_support_site="__MKT__"
   目的：竞品词机会（自然/广告布词盲区）
 """
 
@@ -264,17 +260,18 @@ def _native_prompt(mode: str, query: str, marketplace: str, price: str, cost: st
 
 
 def _fallback_prompt(
-    mode: str, query: str, marketplace: str, price: str, cost: str, data: Dict[str, Any]
+    mode: str, query: str, marketplace: str, price: str, cost: str, data: Dict[str, Any],
+    source: str = "Sorftime", extra: str = "",
 ) -> str:
-    data_summary = json.dumps(data, ensure_ascii=False, indent=2)
-    if len(data_summary) > 40000:
-        data_summary = data_summary[:40000] + "\n...(数据已截断)"
+    from app.services.sorftime_service import summarize_for_prompt
+    # Per-source budget — see ai_synthesis_service._build_prompt.
+    data_summary = summarize_for_prompt(data)
     head = (
         "你是亚马逊跨境电商运营操盘专家，只用纯白帽、站内合规手段把新品推起来。"
-        "请根据下方 Sorftime 原始数据，生成完整的白帽站内打法手册。\n\n"
+        f"请根据下方 {source} 原始数据，生成完整的白帽站内打法手册。\n\n"
     )
     body = _fill(_PLAYBOOK_TEMPLATE, query, marketplace, price, cost)
-    return f"{head}{body}\n\n---\n原始数据（来自Sorftime MCP）：\n{data_summary}"
+    return f"{head}{body}\n\n---\n原始数据（来自{source}）：\n{data_summary}{extra}"
 
 
 async def synthesize_native(
@@ -284,17 +281,22 @@ async def synthesize_native(
     price: str,
     cost: str,
 ) -> AsyncGenerator[tuple[str, str], None]:
-    """Hermes-native path: hermes fetches Sorftime data via MCP, then writes the
-    playbook. Yields (provider, chunk); on failure yields ('error', detail)."""
+    """MCP-native path: the agent fetches Sorftime data via MCP, then writes the
+    playbook. Yields (provider, chunk); on failure yields ('error', detail).
+
+    Runs on ivyea-agent (2026-08-06; previously hermes) — same MCP-native shape
+    as ``ai_synthesis_service.synthesize_native``."""
     prompt = _native_prompt(mode, query, marketplace, price, cost)
-    failures: list[str] = []
-    got_real_chunk = False
-    async for prov, chunk in _try_cli("hermes", prompt, failures):
-        yield prov, chunk
-        if prov != "_attempt":
-            got_real_chunk = True
-    if not got_real_chunk:
-        yield "error", (failures[0] if failures else "hermes 无输出")
+    try:
+        report = await run_ivyea_native(prompt, _NATIVE_SYSTEM.format(
+            role="打法生成智能体", deliv="打法手册"))
+    except Exception as exc:  # noqa: BLE001
+        yield "error", f"IvyeaAgent 原生取数失败：{exc}"
+        return
+    if not report:
+        yield "error", "IvyeaAgent 无输出"
+        return
+    yield "ivyea-agent", report
 
 
 async def synthesize(
@@ -304,35 +306,10 @@ async def synthesize(
     price: str,
     cost: str,
     data: Dict[str, Any],
+    source: str = "Sorftime",
+    extra: str = "",
 ) -> AsyncGenerator[tuple[str, str], None]:
-    """Fallback path: feed pre-fetched Sorftime data to the provider chain
-    (deepseek / apimart / codex / claude). Yields (provider, chunk); on total
-    failure yields ('error', diagnostic)."""
-    prompt = _fallback_prompt(mode, query, marketplace, price, cost, data)
-    failures: list[str] = []
-    # Skip hermes here: in the fallback path it either already failed (native)
-    # or has no pre-fetched-data advantage over the streaming HTTP providers.
-    chain = [p for p in _text_provider_chain() if p != "hermes"] or ["assistant", "codex", "claude"]
-
-    for provider in chain:
-        if provider == "deepseek":
-            gen = _try_deepseek(prompt, failures)
-        elif provider == "apimart":
-            gen = _try_apimart(prompt, failures)
-        elif provider == "assistant":
-            gen = _try_assistant(prompt, failures)
-        else:
-            gen = _try_cli(provider, prompt, failures)
-        got_real_chunk = False
-        async for prov, chunk in gen:
-            yield prov, chunk
-            if prov != "_attempt":
-                got_real_chunk = True
-        if got_real_chunk:
-            return
-
-    yield "error", (
-        "所有文本 AI 提供商均不可用：\n"
-        + "\n".join(f"  • {f}" for f in failures)
-        + f"\n\n当前提供商顺序：{', '.join(chain) or '（空）'}"
-    )
+    """用已经取好的数据写打法手册。yield (provider, 文本)，失败 yield ('error', 原因)。"""
+    prompt = _fallback_prompt(mode, query, marketplace, price, cost, data, source=source, extra=extra)
+    async for prov, chunk in _stream_or_error(prompt):
+        yield prov, chunk

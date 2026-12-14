@@ -18,9 +18,11 @@ All policy (switches, audit, triple-review, human-confirm) lives in the gateway
 from __future__ import annotations
 
 import asyncio
+import logging
 import base64
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -31,6 +33,8 @@ from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from app.core import hub_settings as _hs
 from app.core.config import settings
+
+logger = logging.getLogger("ivyea.services.lingxing_openapi")
 
 _TOKEN_PATH_GET = "/api/auth-server/oauth/access-token"
 _TOKEN_PATH_REFRESH = "/api/auth-server/oauth/refresh"
@@ -43,21 +47,70 @@ class LingXingOpenAPIError(RuntimeError):
 
 
 # --- read/write route classification ----------------------------------------
-# Writes carry one of these markers in the path; everything else is a read.
 # The operate switch + triple-review are the real guard — this is the backstop
 # that stops a read-path call from ever hitting a mutating route.
-_WRITE_MARKERS = (
-    "/manage/", "/put", "/create", "/update", "/delete", "/modify", "/save",
-    "/add", "/edit", "/del", "/operate", "/adjust", "/cancel", "/confirm",
-    "/submit", "/audit", "/set", "/remove", "/push", "/sync", "/import",
-)
+#
+# 判定看**最后一段的动词**，不做全路径子串匹配。子串匹配栽过两次，两个方向都栽：
+#
+# * 误判读为写：``/basicOpen/promotionalActivities/manage/list``（查促销活动列表）
+#   撞上 ``/manage/`` —— 但那里的 manage 是"管理促销"这个业务名词，不是动词。
+#   结果整条促销数据在只读通道上被拒。
+# * 漏判写为读：``/basicOpen/adReport/spTarget/archiveNegatives``（归档否定词，
+#   真·写操作）一个标记都没撞上，被当成读。真正拦住它的只有操作开关，
+#   backstop 这一层是空的。
+#
+# 领星的路由都是「命名空间/动作」结构，动作在最后一段且以动词打头
+# （``putSpCampaign`` / ``addKeywords`` / ``archiveNegatives`` / ``list``）。
+# 取最后一段开头那串连续小写字母做**全词**比对：``addressList`` 取到的是
+# "address" 而不是 "add"，天然不会误伤。
+_WRITE_VERBS = frozenset({
+    "put", "post", "create", "add", "update", "modify", "edit", "save", "set",
+    "delete", "del", "remove", "archive", "cancel", "confirm", "submit",
+    "approve", "reject", "operate", "adjust", "enable", "disable", "bind",
+    "unbind", "push", "sync", "import", "upload", "batch",
+})
+
+# 整段就是这些词的（不是词头），一样算写。``/fba/operate/xxx`` 这类把动词放在
+# 中间的路由靠这条兜住。
+_WRITE_SEGMENTS = frozenset({
+    "put", "create", "add", "update", "modify", "edit", "save", "delete",
+    "remove", "archive", "cancel", "operate", "adjust", "import", "upload",
+})
+
+#: 明确登记的写路由 —— ops 只会调这几条写接口（与 ``lingxing_operate.OP_TYPES``
+#: 对应，测试里钉住两者一致）。登记表优先于任何启发式。
+WRITE_ROUTES = frozenset({
+    "/basicOpen/adReport/manage/putSpCampaign",
+    "/basicOpen/adReport/manage/putSpKeyword",
+    "/basicOpen/adReport/manage/putSpTarget",
+    "/basicOpen/adReport/manage/putSpAdGroup",
+    "/basicOpen/adReport/spTarget/addKeywords",
+    "/basicOpen/adReport/spTarget/addNegativeKeywords",
+    "/basicOpen/adReport/spTarget/archiveNegatives",
+})
+
+_LEADING_LOWER = re.compile(r"^[a-z]+")
+
+
+def _norm(route: str) -> str:
+    return "/" + (route or "").strip().strip("/")
 
 
 def classify_route(route: str) -> str:
-    r = (route or "").strip().lower()
+    r = (route or "").strip()
     if not r:
         return "unknown"
-    return "write" if any(m in r for m in _WRITE_MARKERS) else "read"
+    if _norm(r) in WRITE_ROUTES:
+        return "write"
+    segments = [s for s in r.split("/") if s]
+    if not segments:
+        return "unknown"
+    if any(s.lower() in _WRITE_SEGMENTS for s in segments):
+        return "write"
+    head = _LEADING_LOWER.match(segments[-1])
+    if head and head.group(0) in _WRITE_VERBS:
+        return "write"
+    return "read"
 
 
 # --- signing ----------------------------------------------------------------
@@ -117,21 +170,34 @@ def is_configured() -> bool:
 
 
 def _token_path() -> Path:
-    return settings.data_dir / "lingxing_token.json"
+    from app.core.security import user_data_dir
+    return user_data_dir() / "lingxing_token.json"
 
 
 def _load_token() -> Dict[str, Any]:
     try:
-        return json.loads(_token_path().read_text("utf-8"))
+        tok = json.loads(_token_path().read_text("utf-8"))
     except Exception:
         return {}
+    # 令牌是跟着凭证走的：换了 AppId / AppSecret，旧令牌（连同它的 refresh_token）必须
+    # 作废。以前不认这个，换完凭证还在用旧账号的令牌，直到它自己过期。
+    if not isinstance(tok, dict) or tok.get("cred") != _cred_tag():
+        return {}
+    return tok
+
+
+def _cred_tag() -> str:
+    """凭证指纹：只用来判断"是不是同一套"，不可逆。"""
+    return hashlib.sha256(f"{_host()}|{_appid()}|{_secret()}".encode("utf-8")).hexdigest()[:16]
 
 
 def _save_token(tok: Dict[str, Any]) -> None:
+    tok = {**tok, "cred": _cred_tag()}
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     p = _token_path()
     tmp = p.with_suffix(".json.tmp")
     tmp.write_text(json.dumps(tok, ensure_ascii=False), "utf-8")
+    tmp.chmod(0o600)
     tmp.replace(p)
 
 
@@ -170,10 +236,113 @@ def _unwrap_token(r: httpx.Response) -> Dict[str, Any]:
     }
 
 
+# --- connection health ------------------------------------------------------
+#
+# 以前状态灯只看「凭证填没填 + 开关开没开」，从不看「凭证还能不能用」。领星那边
+# 把 AppSecret 重置之后，驾驶舱右上角照样亮绿点「领星 · 只读」，而底下每个面板都在
+# 报 2001013 —— 状态灯在说谎。现在每次真去换令牌都记一笔结果，状态接口把它带出去。
+_conn_state: Dict[str, Any] = {"ok": None, "error": "", "checked_at": 0.0}
+_personal_states = {}
+
+
+def _current_state():
+    if not _hs.personal_context():
+        return _conn_state
+    return _personal_states.setdefault((_token_path(), _cred_tag()), {"ok": None, "error": "", "checked_at": 0.0})
+
+
+def _mark_connection(ok: bool, error: str = "") -> None:
+    if _hs.personal_context():
+        _current_state().update(ok=ok, error="" if ok else "领星连接失败，请核对个人凭证", checked_at=time.time())
+        return
+    was = _conn_state.get("ok")
+    _conn_state.update(ok=ok, error=error[:300], checked_at=time.time())
+    if not ok and was is not False:
+        _notify_failure(error)
+    elif ok:
+        _notified_path().unlink(missing_ok=True)
+
+
+def _notified_path() -> Path:
+    return settings.data_dir / "lingxing_conn_notified.json"
+
+
+def _notify_failure(error: str) -> None:
+    """连接从「正常 / 未知」变成「失败」时推一条通知。
+
+    同一个错误只推一次（落盘去重）：服务重启后状态回到「未知」，再失败一次是同一件事，
+    不该每次重启都响。恢复正常时清掉记录，下次再坏会重新推。
+    """
+    key = hashlib.sha1((error or "").encode("utf-8")).hexdigest()[:16]
+    try:
+        if json.loads(_notified_path().read_text("utf-8")).get("key") == key:
+            return
+    except Exception:
+        logger.debug("没有可用的去重记录，按首次失败处理", exc_info=True)
+    try:
+        settings.data_dir.mkdir(parents=True, exist_ok=True)
+        _notified_path().write_text(json.dumps({"key": key, "at": time.time()}), "utf-8")
+    except Exception:
+        logger.debug("写通知去重记录失败（不影响推送）", exc_info=True)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return   # 不在事件循环里（脚本 / 测试）：不推
+    from app.services import notify
+    loop.create_task(notify.send(
+        "connection.failed", "领星连不上",
+        f"{error}\n{connection_hint(error)}", level="error"))
+
+
+def connection_hint(error: str) -> str:
+    """把令牌接口的报错翻成「下一步该做什么」。认不出来就只给通用建议。"""
+    low = (error or "").lower()
+    if "authentication" in low or "2001013" in low or "appsecret" in low or "app_secret" in low:
+        return "AppId / AppSecret 不对或已在领星后台被重置：到领星开放平台核对后，在「领星工具 → 配置」重新填写。"
+    if "ip" in low and ("white" in low or "白名单" in error):
+        return "本机公网 IP 不在领星开放平台的 IP 白名单里：到领星开放平台把它加进去。"
+    if "http 5" in low or "timeout" in low or "timed out" in low or "connect" in low:
+        return "领星接口暂时连不上（网络或对方服务问题），稍后会自动重试。"
+    return "到「领星工具 → 配置」点「测试连接」看具体原因。"
+
+
+def connection_state() -> Dict[str, Any]:
+    st = dict(_current_state())
+    st["hint"] = connection_hint(st["error"]) if st["ok"] is False else ""
+    return st
+
+
+async def check_connection() -> Dict[str, Any]:
+    """只换一次令牌（有缓存就直接用缓存），结果记进 connection_state。"""
+    if not is_configured():
+        return connection_state()
+    try:
+        async with httpx.AsyncClient(timeout=_REQUEST_TIMEOUT_S, verify=True) as client:
+            await _ensure_token(client)
+    except LingXingOpenAPIError:
+        pass   # _ensure_token 已经记过了
+    except Exception as e:   # 网络层异常：记下来，不往外抛（这是个后台探测）
+        _mark_connection(False, f"{type(e).__name__}: {e}")
+    return connection_state()
+
+
 async def _ensure_token(client: httpx.AsyncClient) -> str:
     """Return a valid access_token, fetching/refreshing as needed (locked)."""
     if not is_configured():
         raise LingXingOpenAPIError("未配置领星 OpenAPI 凭证 (appid/secret/host)")
+    try:
+        token = await _ensure_token_locked(client)
+    except LingXingOpenAPIError as e:
+        _mark_connection(False, str(e))
+        raise
+    except httpx.HTTPError as e:
+        _mark_connection(False, f"{type(e).__name__}: {e}")
+        raise
+    _mark_connection(True)
+    return token
+
+
+async def _ensure_token_locked(client: httpx.AsyncClient) -> str:
     async with _token_lock:
         tok = _load_token()
         now = time.time()

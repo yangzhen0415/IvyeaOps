@@ -1,0 +1,57 @@
+.account-ops{width:min(100%,1376px);height:100%;overflow:auto;margin:0 auto;padding:32px clamp(16px,3vw,48px) 60px;color:var(--t1,#182538);font-size:14px;line-height:1.6;box-sizing:border-box}
+.account-ops>header,.account-ops .ao-box>footer,.ao-shortcuts strong{display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap}
+.account-ops>header{margin-bottom:24px}
+.account-ops h1,.account-ops h2,.ao-record strong{display:inline-flex;align-items:center;gap:10px;font-weight:650}
+.account-ops h1{font-size:25px;letter-spacing:-.5px;margin:0}
+.account-ops h1 svg{color:var(--acc,#286bf2);width:26px;height:26px}
+.account-ops h2{font-size:17px;margin:24px 0 12px}
+.account-ops>header p,.ao-editor>p,.ao-shortcuts p,.ao-summary,.account-ops small,.ao-box>footer,.ao-empty{color:var(--t2,#627189);margin:5px 0 0;font-size:13px}
+.ao-actions,.ao-filters{display:flex;align-items:center;flex-wrap:wrap;gap:10px}
+.ao-actions :is(a,button),.ao-filters button,.ao-filters select,.ao-filters input,.ao-editor :is(input,textarea){display:inline-flex;gap:7px;align-items:center;justify-content:center;border:1px solid var(--b,#d9e1ed);color:inherit;border-radius:8px;padding:8px 13px;background:var(--bg,#fff);text-decoration:none;cursor:pointer;font:inherit;line-height:1.45;min-height:38px;box-sizing:border-box}
+.ao-actions svg,.ao-filters svg,.ao-shortcuts svg,.ao-record svg{width:16px;height:16px}
+.account-ops .ao-primary{color:#fff;background:#2464de;border-color:#2464de}
+.ao-actions :is(a,button):hover,.ao-filters button:hover,.ao-shortcuts a:hover{border-color:var(--acc,#286bf2);box-shadow:0 2px 6px #16428413}
+.account-ops :disabled{opacity:.55;cursor:not-allowed}
+.account-ops :focus-visible{outline:2px solid #276cff;outline-offset:2px}
+.ao-box{background:var(--bg,#fff);border:1px solid var(--b,#dee4ee);border-radius:14px;overflow:hidden;box-shadow:0 2px 8px #19356704}
+.ao-filters{padding:20px 22px 10px}
+.ao-filters input{flex:1;min-width:165px;cursor:text}
+.ao-summary{padding:0 22px 16px}
+.ao-grid{overflow:auto}
+.account-ops .ao-grid table{width:100%;border-collapse:collapse;text-align:left;min-width:790px;font-size:14px}
+.ao-grid :is(td,th){padding:14px 20px;border-block:1px solid var(--b,#e6ebf3);text-align:left;vertical-align:top;overflow-wrap:anywhere;max-width:310px}
+.ao-grid th{color:var(--t2,#627189);background:#7589aa0d;font-weight:550}
+.ao-grid td:first-child,.ao-grid td:last-child{white-space:nowrap;font-variant-numeric:tabular-nums}
+.ao-grid small{display:block}
+.ao-grid details{font-size:12px;color:var(--t2,#64748b)}
+.ao-grid summary,.ao-record summary{cursor:pointer}
+.ao-grid tbody tr:hover{background:#3476ee04}
+.ao-pill{font-size:12px;border-radius:6px;font-weight:600;padding:4px 9px}
+.account-ops .ao-ok{color:#097852}
+.account-ops .ao-bad{color:#c13535}
+.ao-pill.ao-ok{background:#e4f7ee}
+.ao-pill.ao-bad{background:#fff0ef}
+.ao-box>footer{padding:14px 22px}
+.ao-empty{padding:48px 20px;text-align:center}
+.ao-shortcuts{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr))}
+.ao-shortcuts a{padding:24px;color:inherit;text-decoration:none}
+.ao-shortcuts strong{font-size:17px}
+.ao-shortcuts svg{color:var(--acc,#286bf2)}
+.ao-editor,.ao-record{padding:22px}
+.ao-editor textarea{display:block;resize:vertical;width:100%;cursor:text;line-height:1.7;margin:9px 0 15px}
+.ao-editor>p{margin-top:14px}
+.ao-record{margin:0 0 12px;overflow-wrap:anywhere}
+.ao-record p{white-space:pre-wrap;margin:10px 0}
+.ao-record details{margin-top:12px}
+@media(max-width:760px){
+  .account-ops .ao-grid table,.ao-grid tbody{display:block;min-width:0}
+  .ao-grid thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  .ao-grid tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px 12px;padding:15px;border-block-start:1px solid var(--b,#dee4ee)}
+  .account-ops .ao-grid td{border:none;padding:0;max-width:none;grid-column:1/-1}
+  .account-ops .ao-grid td:first-child{grid-column:1;white-space:normal;color:var(--t2);font-size:13px}
+  .account-ops .ao-grid td:last-child{grid-column:2;grid-row:1}
+  .ao-grid td:nth-child(2){font-weight:600}
+  .ao-grid td:nth-child(2) small{display:inline-block;margin:0 0 0 8px}
+  .ao-grid td:nth-child(3){font-size:13px;color:var(--t2)}
+}
+@media(max-width:640px){.account-ops{padding:20px 12px 50px}.ao-editor,.ao-record,.ao-filters{padding:14px}.ao-filters input{flex-basis:100%}.ao-filters select{flex:1}.ao-grid :is(td,th){padding:10px}.ao-actions{gap:7px}}

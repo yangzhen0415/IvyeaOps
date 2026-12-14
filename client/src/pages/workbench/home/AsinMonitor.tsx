@@ -3,7 +3,12 @@ import {
   listWatch, addWatch, deleteWatch, pulseAsin, fetchWatchSnapshots,
   type WatchItem, type WatchKind, type AsinPulse,
 } from "../../../api/home";
-import AsinCard, { type AsinState } from "./AsinCard";
+import Icon from "../../../components/Icon";
+import { Button, Card, EmptyState, InfoTip } from "../../../components/ds";
+import AsinTable, { type AsinState } from "./AsinTable";
+import { dataSourceMeta, type DataSourceId } from "../../../lib/dataSource";
+import { runPool } from "../../../lib/pool";
+import { useToast } from "../../../components/toast";
 
 const ASIN_RE = /^[A-Z0-9]{10}$/;
 
@@ -19,9 +24,10 @@ function metricsToPulse(asin: string, marketplace: string, m: Record<string, any
   };
 }
 
-export default function AsinMonitor({ kind, marketplace, onChanged }: {
+export default function AsinMonitor({ kind, marketplace, dataSource, onChanged }: {
   kind: WatchKind;
   marketplace: string;
+  dataSource: DataSourceId;
   onChanged?: () => void;
 }) {
   const [items, setItems] = useState<WatchItem[]>([]);
@@ -29,11 +35,15 @@ export default function AsinMonitor({ kind, marketplace, onChanged }: {
   const [input, setInput] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
+  const notify = useToast();
 
-  // Cache-first load: read stored snapshots, NO Sorftime call.
+  // 自定义源也要写对名字（以前只认两家，其它一律写成 Sorftime）
+  const sourceName = dataSourceMeta(dataSource).name;
+
+  // Cache-first load: source-isolated snapshots, no provider call.
   const loadCache = async () => {
     try {
-      const [all, snaps] = await Promise.all([listWatch(), fetchWatchSnapshots()]);
+      const [all, snaps] = await Promise.all([listWatch(dataSource), fetchWatchSnapshots(dataSource)]);
       const mine = all.filter(w => w.kind === kind && w.marketplace === marketplace);
       setItems(mine);
       const snapByAsin = new Map(
@@ -52,13 +62,13 @@ export default function AsinMonitor({ kind, marketplace, onChanged }: {
     } catch { /* ignore */ }
   };
 
-  useEffect(() => { loadCache(); /* eslint-disable-next-line */ }, [kind, marketplace]);
+  useEffect(() => { loadCache(); /* eslint-disable-next-line */ }, [kind, marketplace, dataSource]);
 
   // Live pulse one ASIN (spends quota) — explicit user action only.
   const fetchOne = async (asin: string) => {
     setStates(p => ({ ...p, [asin]: { kind: "loading" } }));
     try {
-      const res = await pulseAsin(asin, marketplace);
+      const res = await pulseAsin(asin, marketplace, dataSource);
       setStates(p => ({ ...p, [asin]: { kind: "ok", pulse: res.current, delta: res.delta, ts: Date.now(), cached: false } }));
     } catch (e: any) {
       setStates(p => ({ ...p, [asin]: { kind: "err", msg: e?.message || "请求失败" } }));
@@ -68,7 +78,7 @@ export default function AsinMonitor({ kind, marketplace, onChanged }: {
   const refreshAll = async () => {
     if (items.length === 0) return;
     setRefreshing(true);
-    await Promise.all(items.map(it => fetchOne(it.asin)));
+    await runPool(items, it => fetchOne(it.asin));
     setRefreshing(false);
     onChanged?.();
   };
@@ -78,74 +88,66 @@ export default function AsinMonitor({ kind, marketplace, onChanged }: {
     if (!ASIN_RE.test(asin)) return;
     if (items.some(it => it.asin === asin)) { setInput(""); return; }
     try {
-      await addWatch({ asin, marketplace, kind });
-      setItems(p => [...p, { id: `${kind}:${marketplace}:${asin}`, asin, marketplace, kind, label: "", ts: Date.now() }]);
+      const created = await addWatch({ asin, marketplace, data_source: dataSource, kind });
+      setItems(p => [...p, { id: created.id, asin, marketplace, data_source: dataSource, kind, label: "", ts: Date.now() }]);
       setInput("");
       inputRef.current?.focus();
       fetchOne(asin); // one live fetch for the newly added ASIN
-    } catch { /* ignore */ }
+    } catch (e: any) {
+      notify("error", `添加 ${asin} 失败：${e?.message || "请求失败"}`);
+    }
   };
 
   const handleRemove = async (item: WatchItem) => {
-    await deleteWatch(item.id).catch(() => {});
+    await deleteWatch(item.id).catch(() => notify("warn", `${item.asin} 服务端删除失败，刷新后可能回来`));
     setItems(p => p.filter(i => i.id !== item.id));
     setStates(p => { const n = { ...p }; delete n[item.asin]; return n; });
   };
 
-  const placeholder = kind === "own" ? "添加自有 ASIN + Enter" : "添加竞品 ASIN + Enter";
+  const placeholder = kind === "own" ? "添加自有 ASIN，回车" : "添加竞品 ASIN，回车";
   const emptyTitle = kind === "own" ? "自有 ASIN 健康监控" : "竞品 ASIN 监控";
   const emptySub = kind === "own"
     ? "添加你自己的 listing，跟踪价格 / BSR / 评分 / 评论增速，与竞品并排观察"
     : "添加目标竞品 ASIN，自动拉取价格 / BSR / 估算月销 / 评分 / 评论 / 变体，并显示自上次的变动";
 
-  return (
-    <div className="pulse-page">
-      <div className="pulse-header">
-        <span className="pulse-header-title">
-          <span style={{ color: "var(--acc)" }}>{kind === "own" ? "★" : "⊞"}</span>
-          {kind === "own" ? "自有 ASIN" : "竞品监控"}
-        </span>
-        <div className="pulse-input-wrap">
-          <input
-            ref={inputRef}
-            className="pulse-input"
-            value={input}
-            onChange={e => setInput(e.target.value)}
-            onKeyDown={e => e.key === "Enter" && handleAdd()}
-            placeholder={placeholder}
-          />
-          <button className="tbtn" onClick={handleAdd} disabled={!ASIN_RE.test(input.trim().toUpperCase())}>+ 添加</button>
-        </div>
-        <button className="tbtn tbtn-acc"
-          onClick={refreshAll}
-          disabled={refreshing || items.length === 0}
-          title="实时刷新全部（每个 ASIN 消耗 Sorftime 调用）">
-          {refreshing ? <><span className="spin" style={{ marginRight: 6 }} />刷新中…</> : "↻ 全部刷新"}
-        </button>
-      </div>
+  const valid = ASIN_RE.test(input.trim().toUpperCase());
+  const addBox = (
+    <span className="mt-add am-add">
+      <Icon name="plus" size={14} />
+      <input ref={inputRef} className="dsx-input" value={input} onChange={e => setInput(e.target.value)}
+             onKeyDown={e => e.key === "Enter" && handleAdd()} placeholder={placeholder} aria-label={placeholder} />
+    </span>
+  );
 
+  return (
+    <div className="dsx-stack">
       {items.length === 0 ? (
-        <div className="pulse-onboard">
-          <div className="pulse-onboard-icon">{kind === "own" ? "★" : "⊞"}</div>
-          <div className="pulse-onboard-title">{emptyTitle}</div>
-          <div className="pulse-onboard-sub">{emptySub}</div>
-          <div className="pulse-onboard-sub" style={{ marginTop: 8, fontSize: 11, color: "var(--t3)" }}>
-            提示：打开页面显示的是缓存数据（不耗配额）；点「刷新」才实时拉取
-          </div>
-        </div>
+        <Card>
+          <EmptyState icon={kind === "own" ? "store" : "goal"} title={emptyTitle} desc={emptySub}
+            action={<div className="mt-onboard-add">{addBox}<Button kind="primary" onClick={handleAdd} disabled={!valid}>添加</Button></div>} />
+        </Card>
       ) : (
-        <div className="asin-grid">
-          {items.map(it => (
-            <AsinCard
-              key={it.id}
-              asin={it.asin}
-              label={it.label}
-              state={states[it.asin] ?? { kind: "idle" }}
-              onRemove={() => handleRemove(it)}
-              onRefresh={() => fetchOne(it.asin)}
+        <>
+          <div className="ads-toolbar">
+            <div className="dsx-toolbar-start">
+              {addBox}
+              <Button onClick={handleAdd} disabled={!valid}>添加</Button>
+              <span className="ads-asof">{items.length} 个</span>
+            </div>
+            <div className="dsx-toolbar-end">
+              <span className="ads-asof am-hint">打开页面看的是缓存，不耗配额<InfoTip>点「全部刷新」或卡片上的刷新才实时拉取：每个 ASIN 消耗 1 次 {sourceName} 调用。</InfoTip></span>
+              <Button icon="regenerate" onClick={refreshAll} disabled={refreshing || items.length === 0}>{refreshing ? "刷新中…" : "全部刷新"}</Button>
+            </div>
+          </div>
+          <section className="dsx-card amx-card">
+            <AsinTable
+              rows={items.map((it) => ({ id: it.id, asin: it.asin, label: it.label, state: states[it.asin] ?? { kind: "idle" } }))}
+              marketplace={marketplace}
+              onRefresh={(asin) => void fetchOne(asin)}
+              onRemove={(row) => { const it = items.find((x) => x.id === row.id); if (it) void handleRemove(it); }}
             />
-          ))}
-        </div>
+          </section>
+        </>
       )}
     </div>
   );

@@ -22,7 +22,6 @@ import sqlite3
 import time
 import uuid
 from io import BytesIO
-from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
@@ -31,9 +30,24 @@ from pydantic import BaseModel
 
 from app.core.config import settings
 from app.core.security import require_user
-from app.services.ai_synthesis_service import _apimart_base, _apimart_key
+from app.services import image_model as _im
+
+logger = logging.getLogger("ivyea.routers.image_translate")
 
 router = APIRouter()
+
+
+def _img_base() -> str:
+    return _im.cfg()["base_url"]
+
+
+def _img_key() -> str:
+    return _im.cfg()["api_key"]
+
+
+def _img_model() -> str:
+    return _im.cfg()["model"]
+
 
 WORKSPACE_DIR = settings.data_dir / "image_workspace"
 WORKSPACE_DIR.mkdir(parents=True, exist_ok=True)
@@ -92,7 +106,7 @@ try:
     _mig.commit()
     _mig.close()
 except Exception:
-    pass
+    logger.debug("_db 失败（旁路，已忽略）", exc_info=True)
 
 
 def _row_to_item(r: sqlite3.Row) -> dict:
@@ -200,14 +214,14 @@ def _translate_prompt(lang: str, locale: str) -> str:
 
 
 async def _poll_task(client: httpx.AsyncClient, task_id: str, max_polls: int = 54, interval: float = 5.0) -> str:
-    """Poll the Apimart task until completed; return the result image URL.
+    """Poll the generation task until completed; return the result image URL.
     Budget 270s, under the nginx 300s proxy timeout."""
     last_status = "unknown"
     for _ in range(max_polls):
         await asyncio.sleep(interval)
         poll = await client.get(
-            f"{_apimart_base()}/tasks/{task_id}",
-            headers={"Authorization": f"Bearer {_apimart_key()}"},
+            f"{_img_base()}/tasks/{task_id}",
+            headers={"Authorization": f"Bearer {_img_key()}"},
         )
         if poll.status_code != 200:
             continue
@@ -230,7 +244,7 @@ async def _translate_one(data_uri: str, size: str, code: str, parent_id: str, fo
     if not meta:
         return {"code": code, "error": f"不支持的语言: {code}"}
     body = {
-        "model": "gpt-image-2",
+        "model": _img_model(),
         "prompt": _translate_prompt(meta["lang"], meta["locale"]),
         "n": 1,
         "size": size,
@@ -243,23 +257,26 @@ async def _translate_one(data_uri: str, size: str, code: str, parent_id: str, fo
             resp = None
             for attempt in attempts:
                 resp = await client.post(
-                    f"{_apimart_base()}/images/generations",
-                    headers={"Authorization": f"Bearer {_apimart_key()}", "Content-Type": "application/json"},
+                    f"{_img_base()}/images/generations",
+                    headers={"Authorization": f"Bearer {_img_key()}", "Content-Type": "application/json"},
                     json=attempt,
                 )
                 if resp.status_code == 200:
                     break
             if resp is None or resp.status_code != 200:
                 return {"code": code, "error": f"提交失败: {resp.text[:200] if resp is not None else 'no response'}"}
-            task_id = resp.json().get("data", [{}])[0].get("task_id")
+            task_id = _im.task_of(resp.json())
             if not task_id:
-                return {"code": code, "error": "未返回 task_id"}
-            url = await _poll_task(client, task_id)
-            dl = await client.get(url)
-            if dl.status_code != 200 or not dl.content:
-                return {"code": code, "error": "结果图下载失败"}
+                return {"code": code, "error": "生图接口既没返回任务号也没返回图片"}
+            local = _im.sync_result(task_id)
+            raw, url = local if local is not None else (b"", await _poll_task(client, task_id))
+            if not raw:
+                dl = await client.get(url)
+                if dl.status_code != 200 or not dl.content:
+                    return {"code": code, "error": "结果图下载失败"}
+                raw = dl.content
         item = save_bytes_to_workspace(
-            dl.content, source="translation", lang=code, parent_id=parent_id, folder_id=folder_id,
+            raw, source="translation", lang=code, parent_id=parent_id, folder_id=folder_id,
         )
         return {"code": code, **item}
     except Exception as exc:  # noqa: BLE001
@@ -303,7 +320,7 @@ def delete_workspace_image(image_id: str, _u: str = Depends(require_user)):
     try:
         (WORKSPACE_DIR / row["filename"]).unlink(missing_ok=True)
     except OSError:
-        pass
+        logger.debug("(WORKSPACE_DIR / row[filename]).unlink(mis 失败（旁路，已忽略）", exc_info=True)
     conn.execute("DELETE FROM workspace_images WHERE id=?", (image_id,))
     conn.commit()
     conn.close()
@@ -317,9 +334,9 @@ def list_folders(_u: str = Depends(require_user)):
     conn = _db()
     folders = conn.execute("SELECT * FROM folders ORDER BY created_at ASC").fetchall()
     # image count per folder (folder_id may be NULL/'' for unfiled)
-    counts = {fid: n for fid, n in conn.execute(
+    counts = dict(conn.execute(
         "SELECT COALESCE(folder_id,''), COUNT(*) FROM workspace_images GROUP BY COALESCE(folder_id,'')"
-    ).fetchall()}
+    ).fetchall())
     conn.close()
     return {
         "folders": [{"id": f["id"], "name": f["name"], "count": counts.get(f["id"], 0)} for f in folders],
@@ -409,8 +426,8 @@ class TranslateReq(BaseModel):
 
 @router.post("/translate")
 async def translate_image(body: TranslateReq, _u: str = Depends(require_user)):
-    if not _apimart_key():
-        raise HTTPException(400, "Apimart 密钥未配置 — 请在「系统配置 → AI 服务」填入有 gpt-image-2 权限的密钥。")
+    if not _img_key():
+        raise HTTPException(400, "还没配生图模型：到 系统配置 → 生图模型 填接口地址和密钥")
     if not body.target_langs:
         raise HTTPException(400, "请至少选择一个目标语言/站点")
 

@@ -14,6 +14,7 @@ import { ToolRenderer, shouldHideToolResult } from '../../tools';
 import { Reasoning, ReasoningTrigger, ReasoningContent } from '../../../../shared/view/ui';
 import { Markdown } from './Markdown';
 import MessageCopyControl from './MessageCopyControl';
+import { openLightbox } from '../../../../../lib/lightbox';
 
 type DiffLine = {
   type: string;
@@ -103,7 +104,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
     };
   }, [autoExpandTools, isExpanded, message.isToolUse]);
 
-  const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString(), [message.timestamp]);
+  const formattedTime = useMemo(() => new Date(message.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }), [message.timestamp]);
   const shouldHideThinkingMessage = Boolean(message.isThinking && !showThinking);
 
   if (shouldHideThinkingMessage) {
@@ -119,7 +120,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
       {message.type === 'user' ? (
         /* User message bubble on the right */
         <div className="flex w-full items-end space-x-0 sm:w-auto sm:max-w-[85%] sm:space-x-3 md:max-w-md lg:max-w-lg xl:max-w-xl">
-          <div className="group flex-1 rounded-2xl rounded-br-md bg-blue-600 px-3 py-2 text-white shadow-sm sm:flex-initial sm:px-4">
+          <div className="group flex-1 rounded-2xl rounded-br-md bg-primary px-3 py-2 text-primary-foreground shadow-sm sm:flex-initial sm:px-4">
             <div className="whitespace-pre-wrap break-words text-sm">
               {message.content}
             </div>
@@ -130,24 +131,23 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                     key={img.name || idx}
                     src={img.data}
                     alt={img.name}
-                    className="h-auto max-w-full cursor-pointer rounded-lg transition-opacity hover:opacity-90"
-                    onClick={() => window.open(img.data, '_blank')}
+                    className="h-auto max-w-full cursor-zoom-in rounded-lg transition-opacity hover:opacity-90"
+                    title="点击查看原图"
+                    /* 原来是 window.open(img.data)，而 img.data 是 data: URI ——
+                       现代浏览器一律拦截顶层 data: 导航，点了没反应。走灯箱。 */
+                    onClick={() => openLightbox(
+                      (message.images ?? []).map((it) => ({ src: it.data, alt: it.name })), idx)}
                   />
                 ))}
               </div>
             )}
-            <div className="mt-1 flex items-center justify-end gap-1 text-xs text-blue-100">
+            <div className="mt-1 flex items-center justify-end gap-1 text-xs text-primary-foreground/75">
               {shouldShowUserCopyControl && (
                 <MessageCopyControl content={userCopyContent} messageType="user" />
               )}
               <span>{formattedTime}</span>
             </div>
           </div>
-          {!isGrouped && (
-            <div className="hidden h-8 w-8 flex-shrink-0 items-center justify-center rounded-full bg-blue-600 text-sm text-white sm:flex">
-              U
-            </div>
-          )}
         </div>
       ) : message.isTaskNotification ? (
         /* Compact task notification on the left */
@@ -192,7 +192,9 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                                 ? t('messageTypes.hermes', { defaultValue: 'Hermes' })
                                 : provider === 'agy'
                                   ? t('messageTypes.agy', { defaultValue: 'Antigravity' })
-                                  : t('messageTypes.claude'))}
+                                  : provider === 'ivyea'
+                                    ? t('messageTypes.ivyea', { defaultValue: 'IvyeaAgent' })
+                                    : t('messageTypes.claude'))}
               </div>
             </div>
           )}
@@ -403,7 +405,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
                   <Markdown className="prose prose-sm prose-gray max-w-none dark:prose-invert">
                     {message.content}
                   </Markdown>
-                  <div className="mt-3 flex items-center text-[11px]">
+                  <div className="mt-3 flex items-center text-[length:var(--fs-11)]">
                     <MessageCopyControl content={String(message.content || '')} messageType="assistant" />
                   </div>
                 </ReasoningContent>
@@ -470,7 +472,7 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, o
             )}
 
             {(shouldShowAssistantCopyControl || !isGrouped) && (
-              <div className="mt-1 flex w-full items-center gap-2 text-[11px] text-gray-400 dark:text-gray-500">
+              <div className="mt-1 flex w-full items-center gap-2 text-[length:var(--fs-11)] text-gray-400 dark:text-gray-500">
                 {shouldShowAssistantCopyControl && (
                   <MessageCopyControl content={assistantCopyContent} messageType="assistant" />
                 )}

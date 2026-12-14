@@ -39,8 +39,8 @@ api.interceptors.response.use(
 
 export type AuthUser = { username: string; role: "admin" | "user"; permissions?: string[]; position?: string };
 
-export async function login(username: string, password: string) {
-  const { data } = await api.post<AuthUser>("/auth/login", { username, password });
+export async function login(username: string, password: string, remember = true) {
+  const { data } = await api.post<AuthUser>("/auth/login", { username, password, remember });
   return data;
 }
 
@@ -74,9 +74,21 @@ export type ManagedUser = {
 export type PermModule = { key: string; label: string; sensitive: boolean };
 export type PermissionsCatalog = { modules: PermModule[]; positions: Record<string, string[]> };
 
+/**
+ * 保证"该是数组的就是数组"。
+ *
+ * 后端正常时当然是数组，但**降级路径、代理错误页、鉴权跳转**都可能塞回别的东西 ——
+ * 而调用方紧接着就是 `.map` / `.filter` / `.length`，一炸就被错误边界换成整页
+ * 「页面渲染出错」，只能刷新。用户报的"偶尔渲染失败"就是这一类。
+ * 收在 API 层比在每个页面里各写一遍 `?? []` 可靠：新页面天然就是安全的。
+ */
+function asArray<T>(v: unknown): T[] {
+  return Array.isArray(v) ? (v as T[]) : [];
+}
+
 export async function adminListUsers() {
   const { data } = await api.get<ManagedUser[]>("/auth/admin/users");
-  return data;
+  return asArray<ManagedUser>(data);
 }
 
 export async function adminSetUserStatus(uid: number, status: "active" | "suspended" | "pending") {
@@ -207,7 +219,7 @@ export type AuditFull = AuditJobMeta & {
   structured?: AuditStructured | null;
 };
 
-export type RunnerName = "auto" | "hermes" | "codex" | "claude";
+export type RunnerName = "auto" | "ivyea-agent" | "hermes" | "codex" | "claude";
 
 export type RunnerStatus = {
   name: RunnerName;
@@ -216,6 +228,8 @@ export type RunnerStatus = {
   path?: string | null;
   reason?: string | null;
   auto_resolved_to?: string | null;
+  data_source_ready?: boolean;
+  data_source_hint?: string | null;
 };
 
 export async function auditRunners() {
@@ -418,9 +432,49 @@ export type AdAuditStructured = {
   meta?: Record<string, any>;
 };
 
+/** 统一结论契约（后端 app/core/findings.py）。证据是结构化的，能核对。 */
+export type FindingEvidence = {
+  metric: string;
+  value: unknown;
+  unit?: string;
+  target?: string;
+  source?: string;
+  as_of?: string;
+  note?: string;
+};
+
+export type FindingAction = {
+  type: string;
+  target?: string;
+  detail?: string;
+  /** 执行前提/阈值，如「点击≥15 且 0 单」。没有它就无法判断该不该照做。 */
+  guardrail?: string;
+  reversible?: boolean;
+  confidence?: number;
+};
+
+export type Finding = {
+  id?: string;
+  severity?: "critical" | "high" | "medium" | "low";
+  title: string;
+  reasoning?: string;
+  evidence?: FindingEvidence[];
+  actions?: FindingAction[];
+  priority_score?: number;
+};
+
+export type FindingList = {
+  findings: Finding[];
+  data_notes?: string;
+  /** 完全没给证据的结论 id —— 用户最该能一眼看出的就是"这条凭什么"。 */
+  unsupported?: string[];
+};
+
 export type AdAuditFull = AdAuditJobMeta & {
   raw_md?: string | null;
   structured?: AdAuditStructured | null;
+  /** 与 structured 并存：老字段原样保留，新消费方读这份。 */
+  findings?: FindingList | null;
   preview_columns?: string[] | null;
 };
 
@@ -503,7 +557,12 @@ export async function adAuditList(limit = 20) {
   return data;
 }
 
-export function adAuditDownloadUrl(jobId: string, fmt: "md" | "json" | "xlsx" | "html") {
+/** deliverable / brief 走统一结论契约，是"发给别人看"的版本（结论 + 证据页 +
+ *  说明页）；xlsx/md/json/html 是原始报表。两者不是一个东西。 */
+export function adAuditDownloadUrl(
+  jobId: string,
+  fmt: "md" | "json" | "xlsx" | "html" | "deliverable" | "brief" | "pptx" | "pdf",
+) {
   return `/api/ad-audit/${jobId}/download?fmt=${fmt}`;
 }
 
@@ -640,7 +699,7 @@ export type ProcessInfo = {
 
 export async function monitorProcesses() {
   const { data } = await api.get<ProcessInfo[]>("/monitor/processes");
-  return data;
+  return asArray<ProcessInfo>(data);
 }
 
 export async function stopProcess(pid?: number, service?: string) {
@@ -800,10 +859,12 @@ export type BrainUploadResponse = {
     source: string;
     warnings?: string[];
   };
-  markdown_preview: string;
+  markdown_preview?: string;
   import_status: string;
-  import_raw: string;
-  warnings: string[];
+  import_raw?: string;
+  warnings?: string[];
+  card_id?: string;
+  source?: string;
 };
 
 export async function brainUpload(file: File, category: string, title: string, importAfterSave = true) {
@@ -832,7 +893,7 @@ export async function brainIngestUrl(url: string, importAfterSave = true) {
   const { data } = await api.post<BrainUploadResponse>(
     "/brain/ingest/url",
     { url, import_after_save: importAfterSave },
-    { timeout: 180000 },
+    { timeout: 300000 },  // fetch + one model round-trip can run long on big pages
   );
   return data;
 }
@@ -872,6 +933,16 @@ export type BrainChatMessage = {
 
 export async function brainChatStatus() {
   const { data } = await api.get<BrainChatStatus>("/brain/chat/status");
+  return data;
+}
+
+// One-time, idempotent migration of legacy brain_chat transcripts into the
+// agent's native session store, so the dock and the workbench chat share one
+// history. Safe to call on every chat mount.
+export async function brainChatMigrateToAgent() {
+  const { data } = await api.post<{ ok: boolean; migrated: number; skipped: number; total: number }>(
+    "/brain/chat/migrate-to-agent", {}, { timeout: 120000 },
+  );
   return data;
 }
 
@@ -957,24 +1028,26 @@ export async function brainChatDeleteMessage(messageId: string) {
 
 // --- Token Usage ---
 
+/** total_tokens = 输入 + 输出 + 缓存读 + 缓存写。缓存也是 token，不计就没法跨工具比。 */
 export type TokenDayStat = {
   day: string; sessions: number; input_tokens: number; output_tokens: number;
-  total_tokens: number; cache_read_tokens: number; cost_usd: number;
+  total_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd: number;
 };
 export type TokenWeekStat = {
   week: string; sessions: number; input_tokens: number; output_tokens: number;
-  total_tokens: number; cost_usd: number;
+  total_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd: number;
 };
 export type TokenMonthStat = {
   month: string; sessions: number; input_tokens: number; output_tokens: number;
-  total_tokens: number; cost_usd: number;
+  total_tokens: number; cache_read_tokens: number; cache_write_tokens: number; cost_usd: number;
 };
 export type TokenModelStat = {
   model: string; sessions: number; total_tokens: number; cost_usd: number;
 };
 export type TokenAgentStat = {
   agent: string; sessions: number; input_tokens: number; output_tokens: number;
-  total_tokens: number; cost_usd: number; credits: number; sources: string[];
+  total_tokens: number; cache_read_tokens: number; cache_write_tokens: number;
+  cost_usd: number; credits: number; sources: string[];
 };
 export type TokenCoverageStat = {
   source: string; path: string; status: string; sessions: number; total_tokens: number; credits: number;
@@ -996,5 +1069,108 @@ export type TokenUsageData = {
 
 export async function monitorTokenUsage() {
   const { data } = await api.get<TokenUsageData>("/monitor/token-usage");
+  return data;
+}
+
+/* ── 能力市场（门道社区的 Skill 来源）───────────────────────────────── */
+
+export type MarketAttribution = {
+  /** original = 作者本人上传；shared = 用户分享自己发现的好 Skill */
+  origin?: "original" | "shared";
+  original_author?: string;
+  source_url?: string;
+  license?: string;
+};
+
+export type MarketItem = MarketAttribution & {
+  slug: string;
+  title: string;
+  summary?: string;
+  /** 中文简介。技能库里绝大多数 SKILL.md 本来就写了，界面优先用它。 */
+  summary_zh?: string;
+  category?: string;
+  class?: string;
+  latest?: string;
+  install_count?: number;
+};
+
+export type MarketCapability = {
+  kind: string;
+  detail: string;
+  severity: "info" | "warn" | "block";
+  where?: string;
+};
+
+export type MarketManifest = {
+  class: string;
+  files: string[];
+  total_bytes: number;
+  installable: boolean;
+  blockers: string[];
+  capabilities: MarketCapability[];
+  /** 说人话的那一段，界面直接渲染它 */
+  human_summary: string;
+};
+
+export type MarketPreview = {
+  slug: string;
+  version: string;
+  /** 分享类必须在界面上标出来源 —— 只存在数据库里的署名等于没保留 */
+  attribution?: MarketAttribution;
+  integrity: { ok: boolean; problems: string[] };
+  manifest: MarketManifest;
+  sha256: string;
+  /** 用户确认的是这份指纹；install 会核对，防止"看的是 A、装的是 B" */
+  confirm_token: string;
+};
+
+export type MarketStatus = {
+  enabled: boolean;
+  /** 是否允许一键安装含可执行脚本的 B 类技能。默认 false；关着时仍可下载自装。 */
+  allow_class_b?: boolean;
+  url: string;
+  installed: Record<string, { version: string; sha256: string; class: string }>;
+};
+
+export async function marketStatus() {
+  const { data } = await api.get<MarketStatus>("/skill-market/status");
+  return data;
+}
+
+export async function marketBrowse(params: { q?: string; category?: string; sort?: string }) {
+  const { data } = await api.get<{ total: number; items: MarketItem[] }>(
+    "/skill-market/skills", { params });
+  return data;
+}
+
+export async function marketPreview(slug: string, version: string) {
+  const { data } = await api.post<MarketPreview>("/skill-market/preview", { slug, version });
+  return data;
+}
+
+export async function marketInstall(slug: string, version: string, confirm_token: string) {
+  const { data } = await api.post("/skill-market/install", { slug, version, confirm_token });
+  return data;
+}
+
+export type MarketDetail = MarketItem & {
+  body_md?: string;
+  versions?: { version: string; sha256: string; size_bytes: number; published_at: string }[];
+};
+
+export async function marketDetail(slug: string) {
+  const { data } = await api.get<MarketDetail>(
+    `/skill-market/skills/${slug}/detail`);
+  return data;
+}
+
+/** 安装包的直链。**A/B 类都给** —— 这是"不一键装"和"完全不能用"之间的那条路：
+ *  下下来自己看一眼脚本，自己决定要不要放进技能库。 */
+export function marketDownloadUrl(slug: string, version: string) {
+  return `/api/skill-market/skills/${slug}/${version || "1.0.0"}/download`;
+}
+
+export async function marketUninstall(slug: string) {
+  const { data } = await api.post("/skill-market/uninstall", { slug });
   return data;
 }

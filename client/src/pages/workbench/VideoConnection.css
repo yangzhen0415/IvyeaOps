@@ -1,0 +1,6 @@
+.vs .video-connection { color: #344b66; padding: 16px; }
+.vs .video-connection input { display: block; width: 100%; min-height: 44px; border: 1px solid #bccde3; border-radius: 8px; padding: 0 12px; background: white; color: #1d2939; margin: 8px 0; font-size: 15px; }
+.vs .video-connection button { border: 0; border-radius: 7px; padding: 9px 12px; margin: 4px 8px 4px 0; font-size: 14px; }
+.vs .video-connection button:not(.vs-config-check) { color: white; background: #0066cc; }
+.vs .video-connection [role=alert] { color: #ac271e; margin-top: 8px; }
+.vs .video-key-ok { font-size: 14px; margin: 16px 0 0; color: #136846; }

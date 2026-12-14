@@ -1,21 +1,26 @@
+import { Card, EmptyState, Segmented, Select as DsSelect } from "../../components/ds";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import {
-  listTools, runTool, pinTool, listRuns, getRun, deleteRun, repairTool,
+  listTools, runTool, pinTool, listRuns, getRun, deleteRun, repairTool, enrichTool,
   type SkillToolMeta, type SkillInput, type SseEvent, type SkillRunSummary, type RepairResult,
 } from "../../api/skillTools";
 import SheetSelect from "../../components/SheetSelect";
 import { deleteSkill, updateSkill } from "../../api/skill";
 import { useConfirm } from "../../components/ConfirmDialog";
+import { errText } from "../../lib/errText";
+import { saveText } from "../../lib/saveBlob";
+import Icon from "../../components/Icon";
 
 // ── Design tokens re-used below ──────────────────────────────────────────────
 const S = {
   // accent border on left edge of headings
-  accentBar: { borderLeft: "2px solid var(--acc)", paddingLeft: 8 } as React.CSSProperties,
+  // 区块标题不再带彩色竖条（界面规范 v2：颜色只表达状态）。键留着，老引用不用改。
+  accentBar: {} as React.CSSProperties,
   // thin section divider
   divider: { height: 1, background: "var(--b)", margin: "12px 0" } as React.CSSProperties,
   // section label (like .sl in CSS but without extra top margin here)
-  sectionLabel: { fontSize: 9, color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase" as const, marginBottom: 6 },
+  sectionLabel: { fontSize: "var(--fs-9)", color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase" as const, marginBottom: 6 },
 };
 
 // ── Kind badge (uses the existing .tag colour variants) ──────────────────────
@@ -30,14 +35,21 @@ const RUNTIME_META: Record<string, { label: string; cls: string }> = {
   "llm-only":{ label: "纯AI",  cls: "tp"    },   // purple
 };
 
-function KindBadge({ kind, runtime }: { kind?: string | null; runtime?: string | null }) {
-  const km = kind ? KIND_META[kind] : null;
-  const rm = runtime ? RUNTIME_META[runtime] : null;
-  if (!km && !rm) return null;
+// 有声明式参数表单的是「参数化工具」；其余（文档型 skill）由 Agent 按文档执行。
+function isParamTool(t: SkillToolMeta): boolean {
+  return t.has_execution && (t.inputs.length > 0 || !!t.kind);
+}
+
+function KindBadge({ tool }: { tool: SkillToolMeta }) {
+  const km = tool.kind ? KIND_META[tool.kind] : null;
+  const rm = tool.runtime ? RUNTIME_META[tool.runtime] : null;
+  const agent = !km && !rm && !isParamTool(tool);
+  if (!km && !rm && !agent) return null;
   return (
-    <span style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
-      {km && <span className={`tag ${km.cls}`} style={{ fontSize: 8 }}>{km.label}</span>}
-      {rm && <span className={`tag ${rm.cls}`} style={{ fontSize: 8 }}>{rm.label}</span>}
+    <span className="skx-badges">
+      {km && <span className="dsx-pill">{km.label}</span>}
+      {rm && <span className="dsx-pill">{rm.label}</span>}
+      {agent && <span className="dsx-pill brand">Agent</span>}
     </span>
   );
 }
@@ -57,17 +69,59 @@ function IconBox({ children, size = 28 }: { children: React.ReactNode; size?: nu
   );
 }
 
+const SCOPE_KEY = "ivyea-ops.skill-tools.scope";
+
+/** 跟运营有关的技能：亚马逊分类、用户自己建的（custom）、固定到侧栏的。 */
+const OPS_CATEGORIES = new Set(["amazon", "custom", "ecommerce", "marketing"]);
+function isOpsSkill(t: SkillToolMeta): boolean {
+  if (t.pinned) return true;
+  const cat = (t.category || "").toLowerCase();
+  const top = cat.split("/")[0];
+  if (OPS_CATEGORIES.has(top)) return true;
+  return /amazon|listing|asin|亚马逊|广告|选品|运营/i.test(`${t.name} ${t.description_zh || ""}`);
+}
+
+/** 分类名是目录名（英文、连字符）；常见的给个中文，认不出来的原样显示。 */
+const CAT_ZH: Record<string, string> = {
+  amazon: "亚马逊", custom: "自建", creative: "创意", "software-development": "软件开发",
+  productivity: "效率", media: "媒体", devops: "运维", mlops: "机器学习", research: "研究",
+  "autonomous-ai-agents": "智能体", gaming: "游戏", github: "GitHub", "social-media": "社交媒体",
+  "data-science": "数据科学", email: "邮件", mcp: "MCP", "note-taking": "笔记", "red-teaming": "安全测试",
+};
+function catLabel(cat: string): string {
+  const [top, ...rest] = cat.split("/");
+  const zh = CAT_ZH[top];
+  return zh ? [zh, ...rest].join(" / ") : cat;
+}
+
 // ── List page ─────────────────────────────────────────────────────────────────
-export default function SkillTools() {
+export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
   const [tools, setTools]       = useState<SkillToolMeta[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
   const [filterCat, setFilterCat]   = useState<string>("");
+  const [searchInput, setSearchInput] = useState("");
   const [search, setSearch]         = useState("");
   const [loading, setLoading]       = useState(true);
   const [activeTool, setActiveTool] = useState<SkillToolMeta | null>(null);
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
+  // 默认只看运营相关的。技能库里大半是早年随 Hermes 一起导进来的通用技能（论文写作、
+  // arxiv、Teams、Linear、地图…），跟亚马逊运营无关，却占了列表的四分之三。文件一个
+  // 不删 —— 只是默认收起来，点「显示全部」随时能看到。
+  const [scope, setScopeRaw] = useState<"ops" | "all">(() =>
+    localStorage.getItem(SCOPE_KEY) === "all" ? "all" : "ops");
+  const setScope = (v: "ops" | "all") => {
+    setScopeRaw(v);
+    try { localStorage.setItem(SCOPE_KEY, v); } catch { /* 隐私模式：本次有效即可 */ }
+  };
   const routerLoc = useLocation();
   const confirm   = useConfirm();
+
+  // Debounce search → each keystroke used to trigger a full backend rescan
+  // (list = 90 × SKILL.md read+parse per request).
+  useEffect(() => {
+    const t = window.setTimeout(() => setSearch(searchInput), 300);
+    return () => window.clearTimeout(t);
+  }, [searchInput]);
 
   const handleDelete = useCallback(async (tool: SkillToolMeta, e?: React.MouseEvent) => {
     e?.stopPropagation();
@@ -114,6 +168,17 @@ export default function SkillTools() {
     });
   }, [routerLoc.search]);
 
+  // After 工具化/repair rewrites a skill, refresh the list and the open panel
+  // so the new parameter form shows up immediately.
+  const refreshActiveTool = useCallback(async () => {
+    try {
+      const res = await listTools(filterCat || undefined, search || undefined);
+      setTools(res.tools);
+      setCategories(res.categories);
+      setActiveTool((cur) => (cur ? res.tools.find((t) => t.name === cur.name) ?? cur : cur));
+    } catch { /**/ }
+  }, [filterCat, search]);
+
   // ── Active tool: panel view ──
   if (activeTool) {
     return (
@@ -121,7 +186,7 @@ export default function SkillTools() {
         {/* Topbar row */}
         <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 14 }}>
           <button className="tbtn" onClick={() => setActiveTool(null)}>← 返回</button>
-          <span style={{ fontSize: 10, color: "var(--t3)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+          <span style={{ fontSize: "var(--fs-10)", color: "var(--t3)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             运营商店 / <span style={{ color: "var(--t2)" }}>{activeTool.name.split("/").pop()}</span>
           </span>
           <button
@@ -132,14 +197,24 @@ export default function SkillTools() {
             删除工具
           </button>
         </div>
-        <ToolPanel tool={activeTool} />
+        <ToolPanel
+          key={activeTool.name + ":" + activeTool.inputs.length}
+          tool={activeTool}
+          onToolChanged={refreshActiveTool}
+        />
       </div>
     );
   }
 
   // ── List view ──
+  // 参数化工具（有表单，开箱即用）置顶；文档型技能按分类分组，由 Agent 执行。
+  // 按分类筛选或搜索时，用户已经在明确找东西了 —— 不再替他收起任何一项。
+  const scoped = scope === "all" || filterCat || search ? tools : tools.filter(isOpsSkill);
+  const hiddenCount = tools.length - scoped.length;
+  const paramTools = scoped.filter(isParamTool);
+  const agentSkills = scoped.filter((t) => !isParamTool(t));
   const grouped: Record<string, SkillToolMeta[]> = {};
-  for (const t of tools) {
+  for (const t of agentSkills) {
     const cat = t.category || "(未分类)";
     if (!grouped[cat]) grouped[cat] = [];
     grouped[cat].push(t);
@@ -147,31 +222,28 @@ export default function SkillTools() {
 
   return (
     <div>
-      <div className="ptitle">/ 运营商店</div>
+      {!embedded && <div className="ptitle">运营商店</div>}
 
-      {/* Search + filter bar */}
-      <div style={{ display: "flex", gap: 8, marginBottom: 16, flexWrap: "wrap" }}>
-        <div style={{ flex: "1 1 180px", position: "relative" }}>
-          <span style={{ position: "absolute", left: 9, top: "50%", transform: "translateY(-50%)", color: "var(--t3)", fontSize: 10, pointerEvents: "none" }}>◎</span>
-          <input
-            className="inp"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索工具名称或描述…"
-            style={{ paddingLeft: 26 }}
-          />
+      <div className="skx-toolbar">
+        <div className="dsx-toolbar-start">
+          <Segmented<string> size="sm" value={scope} onChange={(v) => setScope(v as typeof scope)} options={[
+            { value: "ops", label: "运营相关" }, { value: "all", label: "全部", count: tools.length },
+          ]} />
+          {scope === "ops" && hiddenCount > 0 && !filterCat && !search && (
+            <span className="ads-asof">另有 {hiddenCount} 个通用技能已收起</span>
+          )}
         </div>
-        <SheetSelect
-          className="inp"
-          style={{ flex: "0 0 150px" }}
-          value={filterCat}
-          onChange={setFilterCat}
-          title="选择分类"
-          options={[
-            { value: "", label: `全部分类 (${tools.length})` },
-            ...Object.entries(categories).map(([cat, count]) => ({ value: cat, label: `${cat} (${count})` })),
-          ]}
-        />
+        <div className="dsx-toolbar-end">
+          <span className="dsx-search">
+            <Icon name="search" size={14} />
+            <input className="dsx-input" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="搜索技能名称或描述" />
+          </span>
+          <DsSelect<string> value={filterCat} onChange={setFilterCat}
+            options={[
+              { value: "", label: `全部分类 (${tools.length})` },
+              ...Object.entries(categories).map(([cat, count]) => ({ value: cat, label: `${cat} (${count})` })),
+            ]} />
+        </div>
       </div>
 
       {loading && (
@@ -186,81 +258,40 @@ export default function SkillTools() {
         </div>
       )}
 
-      {!loading && tools.length === 0 && (
-        <div style={{ textAlign: "center", padding: "40px 0", color: "var(--t3)" }}>
-          <div style={{ fontSize: 28, marginBottom: 10 }}>⊞</div>
-          <div style={{ fontSize: 12, color: "var(--t2)", marginBottom: 6 }}>暂无可执行工具</div>
-          <div style={{ fontSize: 10 }}>在「想法工坊」中创建 Skill 后，会自动出现在这里</div>
+      {!loading && scoped.length === 0 && (
+        <Card><EmptyState icon="skill" title="还没有技能" desc="在「创建」里用一句话生成一个，会自动出现在这里。" /></Card>
+      )}
+
+      {/* ── 参数化工具（有表单，开箱即用）── */}
+      {!loading && paramTools.length > 0 && (
+        <div className="skx-group">
+          <div className="dsx-section-label">填参数就能跑<span className="skx-n">{paramTools.length}</span></div>
+          <div className="skx-grid">
+            {paramTools.map((t) => (
+              <ToolCard key={t.name} tool={t} onOpen={() => setActiveTool(t)} onDelete={(e) => handleDelete(t, e)} />
+            ))}
+          </div>
         </div>
       )}
 
-      {/* Tool grid grouped by category */}
+      {/* ── Agent 技能（文档型，描述任务交给 Agent 执行）── */}
+      {!loading && agentSkills.length > 0 && (
+        <div className="skx-groups-title">说需求让 Agent 执行</div>
+      )}
       {!loading && Object.entries(grouped).map(([cat, items]) => {
         const collapsed = !!collapsedCats[cat];
         return (
-          <div key={cat} style={{ marginBottom: 20 }}>
-            {/* Category header */}
-            <div
-              onClick={() => setCollapsedCats((m) => ({ ...m, [cat]: !m[cat] }))}
-              style={{
-                display: "flex", alignItems: "center", gap: 8, marginBottom: 8,
-                cursor: "pointer", userSelect: "none",
-                ...S.accentBar,
-              }}
-            >
-              <span style={{ fontSize: 9, color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase", flex: 1 }}>{cat}</span>
-              <span style={{ fontSize: 9, color: "var(--t3)" }}>{items.length}</span>
-              <span style={{
-                fontSize: 8, color: "var(--t3)",
-                transform: collapsed ? "rotate(-90deg)" : "none",
-                transition: "transform .14s",
-                display: "inline-block",
-              }}>▼</span>
-            </div>
+          <div key={cat} className="skx-group">
+            <button className="skx-cat" onClick={() => setCollapsedCats((m) => ({ ...m, [cat]: !m[cat] }))} aria-expanded={!collapsed}>
+              <Icon name={collapsed ? "chev-down" : "chev-up"} size={13} />
+              <span>{catLabel(cat)}</span>
+              <span className="skx-n">{items.length}</span>
+            </button>
 
             {!collapsed && (
-              <div className="g3">
+              <div className="skx-grid">
                 {items.map((t) => (
-                  <div
-                    key={t.name}
-                    className="skill-card"
-                    onClick={() => setActiveTool(t)}
-                  >
-                    {/* Card header */}
-                    <div style={{ display: "flex", alignItems: "flex-start", gap: 8, marginBottom: 8 }}>
-                      <IconBox>{t.icon}</IconBox>
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ fontSize: 11, fontWeight: 600, color: "var(--t)", lineHeight: 1.3, marginBottom: 3, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-                          {t.name.split("/").pop()}
-                        </div>
-                        <KindBadge kind={t.kind} runtime={t.runtime} />
-                      </div>
-                      <button
-                        title="删除工具"
-                        onClick={(e) => handleDelete(t, e)}
-                        style={{ background: "transparent", border: "none", color: "var(--t3)", cursor: "pointer", fontSize: 11, padding: "0 2px", lineHeight: 1, flexShrink: 0 }}
-                      >✕</button>
-                    </div>
-
-                    {/* Description */}
-                    <div style={{ fontSize: 10, color: "var(--t3)", lineHeight: 1.55, marginBottom: t.inputs.length ? 8 : 0, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>
-                      {t.description_zh || t.description || "—"}
-                    </div>
-
-                    {/* Footer row */}
-                    {(t.inputs.length > 0 || !t.has_execution) && (
-                      <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 6, borderTop: "1px solid var(--b)", paddingTop: 6 }}>
-                        {t.inputs.length > 0 && (
-                          <span style={{ fontSize: 9, color: "var(--t3)" }}>
-                            {t.inputs.length} 个参数
-                          </span>
-                        )}
-                        {!t.has_execution && (
-                          <span style={{ fontSize: 9, color: "var(--amber)" }}>⚠ 仅文档</span>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <ToolCard key={t.name} tool={t} onOpen={() => setActiveTool(t)} onDelete={(e) => handleDelete(t, e)} />
                 ))}
               </div>
             )}
@@ -271,13 +302,47 @@ export default function SkillTools() {
   );
 }
 
+// ── Tool card ─────────────────────────────────────────────────────────────────
+function ToolCard({ tool: t, onOpen, onDelete }: {
+  tool: SkillToolMeta;
+  onOpen: () => void;
+  onDelete: (e: React.MouseEvent) => void;
+}) {
+  return (
+    <div className="skx-card" role="button" tabIndex={0} onClick={onOpen}
+         onKeyDown={(e) => { if (e.key === "Enter") onOpen(); }}>
+      <div className="skx-hd">
+        <i className="capx-ic"><Icon name={isParamTool(t) ? "tool-shell" : "skill"} size={15} /></i>
+        <div className="skx-titles">
+          <div className="skx-name">
+            {t.pinned && <span className="skx-pin" title="已固定到侧边栏">★</span>}
+            {t.name.split("/").pop()}
+          </div>
+          <KindBadge tool={t} />
+        </div>
+        <button className="ac-icon skx-del" title="删除工具" aria-label="删除工具" onClick={onDelete}>
+          <Icon name="close" size={14} />
+        </button>
+      </div>
+      <div className="skx-desc">{t.description_zh || t.description || "—"}</div>
+      <div className="skx-foot">
+        <span>{t.inputs.length > 0 ? `${t.inputs.length} 个参数` : "说需求就能跑"}</span>
+        <span className="skx-go">打开 <Icon name="chev-down" size={12} /></span>
+      </div>
+    </div>
+  );
+}
+
 // ── Tool execution panel ──────────────────────────────────────────────────────
-function ToolPanel({ tool }: { tool: SkillToolMeta }) {
+function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged?: () => Promise<void> | void }) {
   const [params, setParams] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     for (const inp of tool.inputs) init[inp.name] = inp.default || "";
     return init;
   });
+  // 文档型技能的通用任务输入（无声明式参数表单时显示）。
+  const [task, setTask] = useState("");
+  const needsTask = tool.inputs.length === 0 && !tool.has_execution;
   const [loading, setLoading]   = useState(false);
   const [error, setError]       = useState("");
   const [output, setOutput]     = useState("");
@@ -289,6 +354,9 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
   const [repair, setRepair]           = useState<RepairResult | null>(null);
   const [repairing, setRepairing]     = useState(false);
   const [applying, setApplying]       = useState(false);
+  const [enrich, setEnrich]           = useState<RepairResult | null>(null);
+  const [enriching, setEnriching]     = useState(false);
+  const [applyingEnrich, setApplyingEnrich] = useState(false);
   const [pinned, setPinned]           = useState(!!tool.pinned);
   const [pinning, setPinning]         = useState(false);
 
@@ -326,12 +394,12 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         <label style={{
           display: "flex", alignItems: "center", gap: 8, cursor: "pointer",
           padding: "7px 10px", background: "var(--bg2)", border: "1px solid var(--b)",
-          borderRadius: "var(--r)", fontSize: 11, color: "var(--t2)", transition: "border-color .1s",
+          borderRadius: "var(--r)", fontSize: "var(--fs-11)", color: "var(--t2)", transition: "border-color .1s",
         }}
           onMouseEnter={(e) => (e.currentTarget.style.borderColor = "var(--b2)")}
           onMouseLeave={(e) => (e.currentTarget.style.borderColor = "var(--b)")}
         >
-          <span style={{ fontSize: 14 }}>📎</span>
+          <span style={{ fontSize: "var(--fs-14)" }}>📎</span>
           <span>{val ? "已选择图片 ✓" : (inp.placeholder || "点击选择图片…")}</span>
           <input type="file" accept="image/*,application/pdf" style={{ display: "none" }}
             onChange={async (e) => {
@@ -345,7 +413,7 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
             {val.startsWith("data:image/") && (
               <img src={val} alt="" style={{ height: 48, borderRadius: 3, border: "1px solid var(--b)", objectFit: "cover" }} />
             )}
-            <button className="tbtn" style={{ fontSize: 9 }} onClick={() => set("")}>移除</button>
+            <button className="tbtn" style={{ fontSize: "var(--fs-9)" }} onClick={() => set("")}>移除</button>
           </div>
         )}
       </div>
@@ -363,7 +431,7 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         placeholder={inp.placeholder} style={{ resize: "vertical", fontFamily: "inherit" }} />
     );
     if (inp.type === "boolean") return (
-      <label style={{ fontSize: 11, color: "var(--t2)", display: "flex", alignItems: "center", gap: 7, cursor: "pointer" }}>
+      <label style={{ fontSize: "var(--fs-11)", color: "var(--t2)", display: "flex", alignItems: "center", gap: 7, cursor: "pointer" }}>
         <input type="checkbox" checked={val === "true"} onChange={(e) => set(e.target.checked ? "true" : "false")} /> 是
       </label>
     );
@@ -377,13 +445,20 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
   };
 
   const run = useCallback(async (override?: Record<string, string>) => {
-    const effective = override || params;
+    let effective = override || params;
     if (override) setParams(override);
     for (const inp of tool.inputs) {
       if (inp.required && !effective[inp.name]?.trim()) {
         setError(`请填写必填参数：${inp.label}`);
         return;
       }
+    }
+    if (!override && tool.inputs.length === 0) {
+      if (needsTask && !task.trim()) {
+        setError("请先描述你的任务，Agent 会按该技能的文档执行");
+        return;
+      }
+      if (task.trim()) effective = { ...effective, task: task.trim() };
     }
     setLoading(true); setError(""); setOutput(""); setProvider(""); setRepair(null);
     const ctrl = new AbortController();
@@ -398,12 +473,32 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
     } finally {
       setLoading(false); abortRef.current = null; loadHistory();
     }
-  }, [tool, params, loadHistory]);
+  }, [tool, params, task, needsTask, loadHistory]);
+
+  const doEnrich = useCallback(async () => {
+    setEnriching(true);
+    setError("");
+    try { setEnrich(await enrichTool(tool.name)); }
+    catch (e: any) { setError(errText(e, "AI 工具化失败")); }
+    finally { setEnriching(false); }
+  }, [tool.name]);
+
+  const applyEnrich = useCallback(async () => {
+    if (!enrich) return;
+    setApplyingEnrich(true);
+    try {
+      await updateSkill(tool.name, enrich.frontmatter, enrich.body);
+      setEnrich(null);
+      await onToolChanged?.();   // parent remounts the panel with the new form
+    } catch (e: any) {
+      setError(errText(e, "应用失败"));
+    } finally { setApplyingEnrich(false); }
+  }, [enrich, tool.name, onToolChanged]);
 
   const doRepair = useCallback(async () => {
     setRepairing(true);
     try { setRepair(await repairTool(tool.name, error)); }
-    catch (e: any) { setError(e?.response?.data?.detail || e?.message || "AI 修复失败"); }
+    catch (e: any) { setError(errText(e, "AI 修复失败")); }
     finally { setRepairing(false); }
   }, [tool.name, error]);
 
@@ -411,7 +506,7 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
     if (!repair) return;
     setApplying(true);
     try { await updateSkill(tool.name, repair.frontmatter, repair.body); setRepair(null); await run(); }
-    catch (e: any) { setError(e?.response?.data?.detail || e?.message || "应用修复失败"); }
+    catch (e: any) { setError(errText(e, "应用修复失败")); }
     finally { setApplying(false); }
   }, [repair, tool.name, run]);
 
@@ -436,11 +531,7 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
 
   const copyOut = () => { void navigator.clipboard?.writeText(output); };
   const exportOut = () => {
-    const blob = new Blob([output], { type: "text/markdown;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = `${tool.name.split("/").pop()}.md`; a.click();
-    URL.revokeObjectURL(url);
+    saveText(output, `${tool.name.split("/").pop()}.md`, "text/markdown;charset=utf-8");
   };
 
   return (
@@ -450,13 +541,13 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <IconBox size={34}>{tool.icon}</IconBox>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 13, fontWeight: 600, color: "var(--t)", marginBottom: 3 }}>
+            <div style={{ fontSize: "var(--fs-13)", fontWeight: 600, color: "var(--t)", marginBottom: 3 }}>
               {tool.name.split("/").pop()}
             </div>
             <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-              <KindBadge kind={tool.kind} runtime={tool.runtime} />
+              <KindBadge tool={tool} />
               {tool.category && (
-                <span style={{ fontSize: 9, color: "var(--t3)" }}>{tool.category}</span>
+                <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)" }}>{tool.category}</span>
               )}
             </div>
           </div>
@@ -464,7 +555,7 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
             className="tbtn"
             onClick={togglePin}
             disabled={pinning}
-            style={{ fontSize: 10, color: pinned ? "var(--acc)" : "var(--t3)", borderColor: pinned ? "color-mix(in srgb, var(--acc) 40%, transparent)" : "var(--b)", background: pinned ? "color-mix(in srgb, var(--acc) 6%, transparent)" : "transparent" }}
+            style={{ fontSize: "var(--fs-10)", color: pinned ? "var(--acc)" : "var(--t3)", borderColor: pinned ? "color-mix(in srgb, var(--acc) 40%, transparent)" : "var(--b)", background: pinned ? "color-mix(in srgb, var(--acc) 6%, transparent)" : "transparent" }}
             title={pinned ? "从侧边栏移除" : "固定到侧边栏"}
           >
             {pinned ? "★ 已固定" : "☆ 固定"}
@@ -474,18 +565,18 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         {(tool.description_zh || tool.description) && (
           <>
             <div style={S.divider} />
-            <div style={{ fontSize: 10, color: "var(--t2)", lineHeight: 1.65 }}>
+            <div style={{ fontSize: "var(--fs-10)", color: "var(--t2)", lineHeight: 1.65 }}>
               {tool.description_zh || tool.description}
             </div>
           </>
         )}
       </div>
 
-      {/* ── Not executable notice ── */}
-      {!tool.has_execution && (
-        <div style={{ fontSize: 10, color: "var(--amber)", background: "rgba(251,191,36,.07)", border: "1px solid rgba(251,191,36,.22)", borderLeft: "3px solid var(--amber)", borderRadius: "var(--r)", padding: "10px 12px", marginBottom: 14, lineHeight: 1.7 }}>
-          ⚠ 这个 Skill 没有定义可执行的步骤/参数，目前只是一份说明文档，无法在此直接运行。
-          请在「Skill 管理」中编辑，补充 <code style={{ background: "rgba(251,191,36,.12)", padding: "0 4px", borderRadius: 2, fontFamily: "inherit" }}>inputs</code> 参数和带 {"{{"} 参数 {"}}"}  的执行步骤。
+      {/* ── Agent-execution notice for doc-style skills ── */}
+      {needsTask && (
+        <div style={{ fontSize: "var(--fs-10)", color: "var(--t2)", background: "color-mix(in srgb, var(--blue) 6%, transparent)", border: "1px solid color-mix(in srgb, var(--blue) 22%, transparent)", borderLeft: "3px solid var(--blue)", borderRadius: "var(--r)", padding: "10px 12px", marginBottom: 14, lineHeight: 1.7 }}>
+          🤖 这是一个文档型技能，没有参数表单——在下面描述你的任务，Agent 会按该技能的文档来执行。
+          需要固定参数表单的话，可在「管理」中编辑该 Skill 补充 inputs。
         </div>
       )}
 
@@ -496,11 +587,11 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
           <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
             {tool.inputs.map((inp: SkillInput) => (
               <div key={inp.name}>
-                <label style={{ fontSize: 10, color: "var(--t2)", display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}>
+                <label style={{ fontSize: "var(--fs-10)", color: "var(--t2)", display: "flex", alignItems: "center", gap: 4, marginBottom: 4 }}>
                   {inp.label}
-                  {inp.required && <span style={{ color: "var(--red)", fontSize: 10 }}>*</span>}
+                  {inp.required && <span style={{ color: "var(--red)", fontSize: "var(--fs-10)" }}>*</span>}
                   {inp.placeholder && inp.type !== "select" && (
-                    <span style={{ color: "var(--t3)", fontSize: 9, fontWeight: 400, marginLeft: 2 }}>— {inp.placeholder}</span>
+                    <span style={{ color: "var(--t3)", fontSize: "var(--fs-9)", fontWeight: 400, marginLeft: 2 }}>— {inp.placeholder}</span>
                   )}
                 </label>
                 {renderControl(inp)}
@@ -510,65 +601,122 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         </div>
       )}
 
-      {tool.inputs.length === 0 && tool.has_execution && (
-        <div style={{ fontSize: 10, color: "var(--t3)", marginBottom: 14 }}>此工具无可配置参数，点击直接执行。</div>
+      {/* ── Universal task input for skills without a declared form ── */}
+      {tool.inputs.length === 0 && (
+        <div style={{ marginBottom: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", marginBottom: 10 }}>
+            <div style={{ ...S.sectionLabel, ...S.accentBar, marginBottom: 0, flex: 1 }}>
+              任务描述{needsTask ? "" : "（可选）"}
+            </div>
+            {!enrich && (
+              <button
+                className="tbtn"
+                onClick={doEnrich}
+                disabled={enriching || loading}
+                title="让 AI 分析该技能文档，生成固定参数表单（审核后应用），把它变成填参数即用的可视化工具"
+                style={{ fontSize: "var(--fs-9)", color: "var(--acc)", borderColor: "color-mix(in srgb, var(--acc) 35%, transparent)" }}
+              >
+                {enriching ? <><span className="spin" style={{ marginRight: 4 }} />分析中…</> : "⚡ AI 工具化（生成参数表单）"}
+              </button>
+            )}
+          </div>
+          <textarea
+            className="inp"
+            rows={3}
+            value={task}
+            onChange={(e) => setTask(e.target.value)}
+            placeholder={needsTask
+              ? "描述你要完成的任务，例如：帮我用这个技能处理…"
+              : "可补充具体要求；留空则按技能默认流程执行"}
+            style={{ resize: "vertical", fontFamily: "inherit", width: "100%" }}
+            disabled={loading}
+          />
+        </div>
       )}
 
       {/* ── Execute row ── */}
-      {tool.has_execution && (
-        <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 4 }}>
-          <button
-            className="btn-acc"
-            onClick={() => run()}
-            disabled={loading}
-            style={{ fontSize: 11, padding: "6px 16px", display: "flex", alignItems: "center", gap: 6 }}
-          >
-            {loading ? <><span className="spin" />执行中…</> : "▷ 执行"}
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 4 }}>
+        <button
+          className="btn-acc"
+          onClick={() => run()}
+          disabled={loading || (needsTask && !task.trim())}
+          style={{ fontSize: "var(--fs-11)", padding: "6px 16px", display: "flex", alignItems: "center", gap: 6 }}
+        >
+          {loading ? <><span className="spin" />执行中…</> : needsTask ? "▷ 交给 Agent 执行" : "▷ 执行"}
+        </button>
+        {hasSample && !loading && (
+          <button className="tbtn" onClick={fillSample} style={{ fontSize: "var(--fs-10)" }}>填充示例</button>
+        )}
+        {loading && (
+          <button className="tbtn" onClick={() => abortRef.current?.abort()} style={{ fontSize: "var(--fs-10)", color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}>
+            停止
           </button>
-          {hasSample && !loading && (
-            <button className="tbtn" onClick={fillSample} style={{ fontSize: 10 }}>填充示例</button>
-          )}
-          {loading && (
-            <button className="tbtn" onClick={() => abortRef.current?.abort()} style={{ fontSize: 10, color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}>
-              停止
-            </button>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* ── Error + repair ── */}
       {error && (
         <div style={{ marginTop: 12 }}>
-          <div style={{ fontSize: 10, color: "var(--red)", background: "rgba(248,113,113,.07)", border: "1px solid rgba(248,113,113,.25)", borderLeft: "3px solid var(--red)", borderRadius: "var(--r)", padding: "8px 12px", lineHeight: 1.65 }}>
+          <div style={{ fontSize: "var(--fs-10)", color: "var(--red)", background: "rgba(248,113,113,.07)", border: "1px solid rgba(248,113,113,.25)", borderLeft: "3px solid var(--red)", borderRadius: "var(--r)", padding: "8px 12px", lineHeight: 1.65 }}>
             {error}
           </div>
-          {tool.has_execution && !repair && (
+          {!repair && (
             <button className="tbtn" onClick={doRepair} disabled={repairing}
-              style={{ fontSize: 10, marginTop: 6, color: "var(--amber)", borderColor: "rgba(251,191,36,.35)" }}>
+              style={{ fontSize: "var(--fs-10)", marginTop: 6, color: "var(--amber)", borderColor: "rgba(251,191,36,.35)" }}>
               {repairing ? <><span className="spin" style={{ marginRight: 5 }} />AI 分析中…</> : "🛠 让 AI 修复此工具"}
             </button>
           )}
         </div>
       )}
 
+      {/* ── 工具化 proposal ── */}
+      {enrich && (
+        <div style={{ marginTop: 12, background: "var(--bg2)", border: "1px solid color-mix(in srgb, var(--acc) 30%, transparent)", borderLeft: "3px solid var(--acc)", borderRadius: "var(--r)", padding: "10px 12px" }}>
+          <div style={{ fontSize: "var(--fs-10)", fontWeight: 600, color: "var(--acc)", marginBottom: 4 }}>
+            ⚡ AI 提议的参数表单（审核后应用）
+          </div>
+          <div style={{ fontSize: "var(--fs-9)", color: "var(--t3)", marginBottom: 8 }}>
+            提炼出 {(enrich.frontmatter as any)?.inputs?.length ?? 0} 个参数
+            {(enrich.frontmatter as any)?.tool?.kind ? ` · 类型 ${(enrich.frontmatter as any).tool.kind}` : ""}
+            {(enrich.frontmatter as any)?.tool?.runtime ? ` · 运行时 ${(enrich.frontmatter as any).tool.runtime}` : ""}
+            ；应用后该技能变为填参数即用的可视化工具，原文档内容保留。
+          </div>
+          {!enrich.validation.ok && (
+            <div style={{ fontSize: "var(--fs-9)", color: "var(--red)", marginBottom: 8 }}>
+              仍有问题：{enrich.validation.errors.join("；")}
+            </div>
+          )}
+          <pre style={{ fontSize: "var(--fs-10)", lineHeight: 1.6, maxHeight: 260, overflow: "auto", padding: 10, background: "var(--bg1)", borderRadius: "var(--r)", whiteSpace: "pre-wrap", wordBreak: "break-word", border: "1px solid var(--b)" }}>
+            {enrich.preview}
+          </pre>
+          <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+            <button className="btn-acc" onClick={applyEnrich} disabled={applyingEnrich || !enrich.validation.ok}
+              style={{ fontSize: "var(--fs-10)", padding: "5px 12px" }}>
+              {applyingEnrich ? "应用中…" : "✓ 应用，变成参数化工具"}
+            </button>
+            <button className="tbtn" onClick={() => setEnrich(null)} style={{ fontSize: "var(--fs-10)" }}>取消</button>
+          </div>
+        </div>
+      )}
+
       {/* ── Repair proposal ── */}
       {repair && (
         <div style={{ marginTop: 12, background: "var(--bg2)", border: "1px solid rgba(251,191,36,.30)", borderLeft: "3px solid var(--amber)", borderRadius: "var(--r)", padding: "10px 12px" }}>
-          <div style={{ fontSize: 10, fontWeight: 600, color: "var(--amber)", marginBottom: 8 }}>AI 提议的修复（审核后应用）</div>
+          <div style={{ fontSize: "var(--fs-10)", fontWeight: 600, color: "var(--amber)", marginBottom: 8 }}>AI 提议的修复（审核后应用）</div>
           {!repair.validation.ok && (
-            <div style={{ fontSize: 9, color: "var(--red)", marginBottom: 8 }}>
+            <div style={{ fontSize: "var(--fs-9)", color: "var(--red)", marginBottom: 8 }}>
               仍有问题：{repair.validation.errors.join("；")}
             </div>
           )}
-          <pre style={{ fontSize: 10, lineHeight: 1.6, maxHeight: 260, overflow: "auto", padding: 10, background: "var(--bg1)", borderRadius: "var(--r)", whiteSpace: "pre-wrap", wordBreak: "break-word", border: "1px solid var(--b)" }}>
+          <pre style={{ fontSize: "var(--fs-10)", lineHeight: 1.6, maxHeight: 260, overflow: "auto", padding: 10, background: "var(--bg1)", borderRadius: "var(--r)", whiteSpace: "pre-wrap", wordBreak: "break-word", border: "1px solid var(--b)" }}>
             {repair.preview}
           </pre>
           <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
             <button className="btn-acc" onClick={applyRepair} disabled={applying}
-              style={{ fontSize: 10, padding: "5px 12px" }}>
+              style={{ fontSize: "var(--fs-10)", padding: "5px 12px" }}>
               {applying ? "应用中…" : "✓ 应用并重试"}
             </button>
-            <button className="tbtn" onClick={() => setRepair(null)} style={{ fontSize: 10 }}>取消</button>
+            <button className="tbtn" onClick={() => setRepair(null)} style={{ fontSize: "var(--fs-10)" }}>取消</button>
           </div>
         </div>
       )}
@@ -578,22 +726,20 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
         <div style={{ marginTop: 14 }}>
           {/* Output header */}
           <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6, ...S.accentBar }}>
-            <span style={{ fontSize: 9, color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase", flex: 1 }}>
+            <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase", flex: 1 }}>
               {loading ? <><span className="spin" style={{ marginRight: 4 }} />生成中…</> : "输出结果"}
             </span>
-            {provider && <span style={{ fontSize: 9, color: "var(--t3)" }}>via {provider}</span>}
+            {provider && <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)" }}>via {provider}</span>}
             {!loading && output && (
               <span style={{ display: "flex", gap: 6 }}>
-                <button className="tbtn" onClick={copyOut} style={{ fontSize: 9 }}>复制</button>
-                {tool.exportable && (
-                  <button className="tbtn" onClick={exportOut} style={{ fontSize: 9 }}>导出 .md</button>
-                )}
+                <button className="tbtn" onClick={copyOut} style={{ fontSize: "var(--fs-9)" }}>复制</button>
+                <button className="tbtn" onClick={exportOut} style={{ fontSize: "var(--fs-9)" }}>导出 .md</button>
               </span>
             )}
           </div>
           {/* Output body */}
           <div
-            style={{ background: "var(--bg1)", border: "1px solid var(--b)", borderRadius: "var(--r)", padding: "12px 14px", fontSize: 11, lineHeight: 1.8, color: "var(--t2)", overflowX: "auto" }}
+            style={{ background: "var(--bg1)", border: "1px solid var(--b)", borderRadius: "var(--r)", padding: "12px 14px", fontSize: "var(--fs-11)", lineHeight: 1.8, color: "var(--t2)", overflowX: "auto" }}
             dangerouslySetInnerHTML={{ __html: renderMarkdown(output) }}
           />
         </div>
@@ -607,11 +753,11 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
             onClick={() => setShowHistory((v) => !v)}
             style={{ background: "transparent", border: "none", cursor: "pointer", padding: 0, display: "flex", alignItems: "center", gap: 6 }}
           >
-            <span style={{ fontSize: 9, color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase" }}>
+            <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)", letterSpacing: ".10em", textTransform: "uppercase" }}>
               历史记录
             </span>
-            <span style={{ fontSize: 9, color: "var(--t3)" }}>({runs.length})</span>
-            <span style={{ fontSize: 8, color: "var(--t3)", transform: showHistory ? "none" : "rotate(-90deg)", transition: "transform .14s", display: "inline-block" }}>▼</span>
+            <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)" }}>({runs.length})</span>
+            <span style={{ fontSize: "var(--fs-8)", color: "var(--t3)", transform: showHistory ? "none" : "rotate(-90deg)", transition: "transform .14s", display: "inline-block" }}>▼</span>
           </button>
 
           {showHistory && (
@@ -628,19 +774,19 @@ function ToolPanel({ tool }: { tool: SkillToolMeta }) {
                 <tbody>
                   {runs.map((r) => (
                     <tr key={r.id}>
-                      <td style={{ color: "var(--t3)", fontSize: 10 }}>{r.started_at}</td>
+                      <td style={{ color: "var(--t3)", fontSize: "var(--fs-10)" }}>{r.started_at}</td>
                       <td>
-                        <span style={{ fontSize: 10, color: r.status === "error" ? "var(--red)" : "var(--acc)" }}>
+                        <span style={{ fontSize: "var(--fs-10)", color: r.status === "error" ? "var(--red)" : "var(--acc)" }}>
                           {r.status === "error" ? "✕ 失败" : "✓ 完成"}
                         </span>
-                        {r.elapsed_s > 0 && <span style={{ fontSize: 9, color: "var(--t3)", marginLeft: 4 }}>{r.elapsed_s}s</span>}
+                        {r.elapsed_s > 0 && <span style={{ fontSize: "var(--fs-9)", color: "var(--t3)", marginLeft: 4 }}>{r.elapsed_s}s</span>}
                       </td>
-                      <td style={{ fontSize: 10, color: "var(--t3)" }}>{r.provider}</td>
+                      <td style={{ fontSize: "var(--fs-10)", color: "var(--t3)" }}>{r.provider}</td>
                       <td style={{ textAlign: "right" }}>
                         <span style={{ display: "flex", gap: 4, justifyContent: "flex-end" }}>
-                          <button className="tbtn" style={{ fontSize: 9 }} onClick={() => viewRun(r.id)}>查看</button>
-                          <button className="tbtn" style={{ fontSize: 9 }} onClick={() => run(Object.fromEntries(Object.entries(r.params).map(([k, v]) => [k, String(v)])))}>重跑</button>
-                          <button className="tbtn" style={{ fontSize: 9 }} onClick={() => removeRun(r.id)}>删</button>
+                          <button className="tbtn" style={{ fontSize: "var(--fs-9)" }} onClick={() => viewRun(r.id)}>查看</button>
+                          <button className="tbtn" style={{ fontSize: "var(--fs-9)" }} onClick={() => run(Object.fromEntries(Object.entries(r.params).map(([k, v]) => [k, String(v)])))}>重跑</button>
+                          <button className="tbtn" style={{ fontSize: "var(--fs-9)" }} onClick={() => removeRun(r.id)}>删</button>
                         </span>
                       </td>
                     </tr>

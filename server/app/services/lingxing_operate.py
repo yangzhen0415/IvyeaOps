@@ -21,6 +21,7 @@ from __future__ import annotations
 from app.core.proc import no_window_kwargs
 
 import asyncio
+import logging
 import json
 import re
 import uuid
@@ -33,6 +34,8 @@ from app.core import hub_settings as _hs
 from app.services import ai_synthesis_service as _ai
 from app.services import lingxing_data as _data
 from app.services import lingxing_service as _gw
+
+logger = logging.getLogger("ivyea.services.lingxing_operate")
 
 PUT_SP_CAMPAIGN_ROUTE = "/basicOpen/adReport/manage/putSpCampaign"
 _RISK_THRESHOLD = 0.5
@@ -194,7 +197,7 @@ async def send_alert(text: str) -> None:
         async with httpx.AsyncClient(timeout=8) as c:
             await c.post(url, json={"msg_type": "text", "content": {"text": f"[领星操作] {text}"}})
     except Exception:
-        pass
+        logger.debug("c.post 失败（旁路，已忽略）", exc_info=True)
 
 
 # --- operate switch ---------------------------------------------------------
@@ -227,7 +230,7 @@ def _recently_touched_sync(sid: Any, days: int) -> Dict[str, str]:
             if datetime.fromisoformat(ts) < cutoff:
                 continue
         except Exception:
-            pass
+            logger.debug("if datetime.fromisoformat 失败（旁路，已忽略）", exc_info=True)
         k = str(intent.get("target_id") or intent.get("keyword_text") or "")
         if k:
             out[k] = ts
@@ -239,6 +242,10 @@ def check_guardrails(intent: Dict[str, Any]) -> Dict[str, Any]:
     cfg = _hs.load()
     checks: List[Dict[str, Any]] = []
 
+    # 说明是给人看的：英文代号（negativeExact、paused）翻成中文再写进去
+    match_cn = {"EXACT": "精确", "PHRASE": "词组", "BROAD": "广泛", "negativeExact": "否定精确", "negativePhrase": "否定词组"}
+    state_cn = {"enabled": "启用", "paused": "暂停", "archived": "归档"}
+
     def add(name: str, ok: bool, detail: str = ""):
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
 
@@ -248,7 +255,7 @@ def check_guardrails(intent: Dict[str, Any]) -> Dict[str, Any]:
     sid = str(intent.get("sid"))
     add("store_scope", bool(allowed) and sid in allowed,
         "店铺在白名单" if (allowed and sid in allowed) else
-        ("scope 为空，默认禁止所有写操作" if not allowed else f"店铺 {sid} 不在白名单"))
+        ("可写店铺白名单为空，默认禁止所有写操作" if not allowed else f"店铺 {sid} 不在白名单"))
 
     op = OP_TYPES.get(intent.get("op_type") or "")
     add("op_type_known", bool(op), op["label"] if op else f"未知操作类型 {intent.get('op_type')}")
@@ -257,9 +264,9 @@ def check_guardrails(intent: Dict[str, Any]) -> Dict[str, Any]:
         kw = (intent.get("keyword_text") or "").strip()
         add("keyword_present", bool(kw), f"词「{kw}」" if kw else "缺少词")
         add("campaign_present", bool(intent.get("campaign_id")),
-            "有活动ID" if intent.get("campaign_id") else "缺少活动ID")
+            "有活动 ID" if intent.get("campaign_id") else "缺少活动 ID")
         mt = intent.get("match_type")
-        add("match_type_valid", mt in op["match_options"], f"匹配 {mt}")
+        add("match_type_valid", mt in op["match_options"], f"匹配方式 {match_cn.get(str(mt), mt)}")
     else:
         nf = op["num_field"] if op else "daily_budget"
         nlabel = op["num_label"] if op else "数值"
@@ -279,16 +286,16 @@ def check_guardrails(intent: Dict[str, Any]) -> Dict[str, Any]:
         nv = change.get(nf)
         add("value_positive", nv is None or float(nv) > 0, "" if nv is None else f"新{nlabel} {nv}")
         ns = change.get("state")
-        add("state_valid", ns is None or ns in ("enabled", "paused"), "" if ns is None else f"state={ns}")
+        add("state_valid", ns is None or ns in ("enabled", "paused"), "" if ns is None else f"状态改为 {state_cn.get(str(ns), ns)}")
         # bid floor/ceiling (ad guardrail)
         if op and nf in ("bid", "defaultBid") and nv is not None:
             try:
                 floor = float(cfg.get("lingxing_bid_floor") or 0.02)
                 ceil = float(cfg.get("lingxing_bid_ceiling") or 0)
                 bok = (float(nv) >= floor) and (ceil <= 0 or float(nv) <= ceil)
-                add("bid_bounds", bok, f"bid {nv} ∈ [{floor}, {ceil or '∞'}]")
+                add("bid_bounds", bok, f"竞价 {nv}，允许 {floor} ~ {ceil or '不设上限'}")
             except (TypeError, ValueError):
-                add("bid_bounds", False, "bid 非法")
+                add("bid_bounds", False, "竞价不是有效数字")
 
     # cooldown — don't re-touch the same entity within N days (anti-thrash)
     cool_days = int(cfg.get("lingxing_cooldown_days") or 7)
@@ -317,7 +324,11 @@ def _parse_review(text: str) -> Dict[str, Any]:
         return {"approve": False, "risk_score": 1.0, "reasons": "复核响应解析失败（fail-closed 视为不通过）"}
 
 
-_CLI_AGENTS = ("hermes", "claude", "codex")
+# 可手动选择的 CLI 复核 agent。2026-08-06：ivyea-agent 走上面的 http/agent 分支，
+# 这里只列外部 CLI；hermes 保留为手动可选项，但已不是任何默认。
+_CLI_AGENTS = ("claude", "codex", "hermes")
+#: 已经下线的几个槽，老配置里还写着它们（以前的默认值就是）：都是主脑
+_LEGACY_REVIEWERS = {"assistant": "ivyea-agent", "deepseek": "ivyea-agent", "apimart": "ivyea-agent", "": "ivyea-agent"}
 
 
 def _custom_models() -> Dict[str, Dict[str, Any]]:
@@ -331,9 +342,10 @@ def _custom_models() -> Dict[str, Dict[str, Any]]:
 def available_providers() -> List[Dict[str, Any]]:
     """All selectable review providers + availability (for the config UI)."""
     from app.services.runners import _find_bin
+    from app.services import ivyea_agent_service as _ivyea
+    ivyea_status = _ivyea.availability()
     out = [
-        {"id": "deepseek", "label": "DeepSeek", "kind": "http", "ok": bool(_ai._deepseek_key())},
-        {"id": "apimart", "label": "Apimart(Claude)", "kind": "http", "ok": bool(_ai._apimart_key())},
+        {"id": "ivyea-agent", "label": "IvyeaAgent", "kind": "agent", "ok": bool(ivyea_status.get("available"))},
     ]
     for a in _CLI_AGENTS:
         out.append({"id": a, "label": f"{a}(智能体)", "kind": "cli", "ok": bool(_find_bin(a))})
@@ -366,7 +378,7 @@ async def _run_cli_agent(runner: str, prompt: str) -> str:
 
 async def _review_generate(provider: str, prompt: str) -> str:
     """Route a review prompt to its provider: http builtin / CLI agent / custom."""
-    p = (provider or "").strip()
+    p = _LEGACY_REVIEWERS.get((provider or "").strip(), (provider or "").strip())
     if p in _CLI_AGENTS:
         return await _run_cli_agent(p, prompt)
     if p.startswith("custom:"):
@@ -378,7 +390,7 @@ async def _review_generate(provider: str, prompt: str) -> str:
 
 
 async def _one_review(persona: str, framing: str, intent: Dict[str, Any],
-                      provider: str = "deepseek") -> Dict[str, Any]:
+                      provider: str = "ivyea-agent") -> Dict[str, Any]:
     prompt = f"""{framing}
 
 待审操作（仅审核，不要执行）：
@@ -392,35 +404,118 @@ async def _one_review(persona: str, framing: str, intent: Dict[str, Any],
 
 只输出 JSON：{{"approve": true/false, "risk_score": 0~1, "reasons": "中文理由"}}
 approve=是否批准；risk_score=重大风险概率(越高越危险)；理由要具体、点名关键指标。"""
-    used = provider
+    used = _LEGACY_REVIEWERS.get(provider, provider)
     try:
-        raw = await _review_generate(provider, prompt)
-        r = _parse_review(raw)
-    except Exception:  # noqa: BLE001 — that provider unavailable → fall back to chain
-        try:
-            raw = await _ai.generate_text(prompt)
-            used = "fallback"
-            r = _parse_review(raw)
-        except Exception as e:  # noqa: BLE001
-            r = {"approve": False, "risk_score": 1.0, "reasons": f"复核模型不可用：{e}（fail-closed）"}
-            used = "none"
+        r = _parse_review(await _review_generate(provider, prompt))
+    except Exception as e:  # noqa: BLE001 —— 复核人不在就是没复核过，按不通过处理，不换别的模型顶替
+        r = {"approve": False, "risk_score": 1.0, "reasons": f"复核模型不可用：{e}（按不通过处理）"}
+        used = "none"
     r["reviewer"] = persona
     r["provider"] = used
     return r
 
 
 async def review_intent(intent: Dict[str, Any]) -> Dict[str, Any]:
-    provs = str(_hs.get("lingxing_review_providers") or "deepseek,apimart,deepseek").replace("，", ",").split(",")
-    reviews = []
+    provs = str(_hs.get("lingxing_review_providers") or "ivyea-agent,ivyea-agent,ivyea-agent").replace("，", ",").split(",")
+    # the three personas are independent by design — run them concurrently
+    tasks = []
     for i, (persona, framing) in enumerate(_REVIEWERS):
-        prov = (provs[i].strip() if i < len(provs) and provs[i].strip() else "deepseek")
-        reviews.append(await _one_review(persona, framing, intent, prov))
+        prov = (provs[i].strip() if i < len(provs) and provs[i].strip() else "ivyea-agent")
+        tasks.append(_one_review(persona, framing, intent, prov))
+    reviews = list(await asyncio.gather(*tasks))
     approved = all(r["approve"] for r in reviews) and max(r["risk_score"] for r in reviews) <= _RISK_THRESHOLD
     return {"approved": approved, "reviews": reviews,
             "max_risk": max(r["risk_score"] for r in reviews)}
 
 
 # --- ticket lifecycle -------------------------------------------------------
+# --- 直调「快车道」 ----------------------------------------------------------
+# 驾驶舱要能顺手改一个预算/竞价。走完整的三重 LLM 复核要十几秒，那就没人会用，
+# 于是运营又回到亚马逊后台去改 —— 一个没人用的安全流程，安全性等于零。
+#
+# 所以给**小幅止血动作**开一条快车道：跳过 LLM 复核，直接进"等人确认"。
+# 三条约束是硬的，写在代码里，任何调用方都绕不过：
+#
+#   ① **方向必须是止血**：数值只能调小，状态只能转 paused。
+#      放量（提预算 / 加 bid / enable）永远走全复核 —— 花钱的方向上，
+#      慢十几秒不算代价。
+#   ② **幅度 ≤ fast_lane_max_pct**（默认 15%）。
+#   ③ **只在「逐项确认」档生效**。自主执行档下没有人看着，复核就是最后一道闸，
+#      那时候省掉它等于无人监督地改线上数据。
+#
+# 没被跳过的只有确定性护栏（check_guardrails）和人工确认 —— 这两道**一道没少**，
+# 回滚快照照常在执行前抓。
+_STANCH_STATE = "paused"
+
+
+def fast_lane_decision(intent: Dict[str, Any]) -> Dict[str, Any]:
+    """判断这个意图能不能免 LLM 复核。返回 {eligible, reason, checks}。"""
+    checks: List[Dict[str, Any]] = []
+
+    def add(name: str, ok: bool, detail: str) -> bool:
+        checks.append({"name": name, "ok": bool(ok), "detail": detail})
+        return bool(ok)
+
+    cfg = _hs.load()
+    ok = add("switch", bool(cfg.get("lingxing_fast_lane_enabled")),
+             "快车道已开启" if cfg.get("lingxing_fast_lane_enabled") else "快车道未开启（默认关）")
+    # ③ 只在「逐项确认」档生效
+    ok = add("human_gate", bool(cfg.get("lingxing_operate_require_human", True)),
+             "逐项确认档，人还在闸口上" if cfg.get("lingxing_operate_require_human", True)
+             else "自主执行档：无人确认时不能再省掉复核") and ok
+
+    op = OP_TYPES.get(intent.get("op_type") or "")
+    ok = add("op_supported", bool(op) and op["category"] != "add",
+             "改数值/状态类操作" if (op and op["category"] != "add")
+             else "加词/否词不走快车道（没有幅度可度量）") and ok
+    if not op or op["category"] == "add":
+        return {"eligible": False, "reason": "操作类型不支持快车道", "checks": checks}
+
+    nf = op["num_field"]
+    change = intent.get("change") or {}
+    before = intent.get("before") or {}
+    new_state = change.get("state")
+
+    # ① 方向必须是止血
+    direction_ok, direction_detail = False, "没有可判定方向的改动"
+    if new_state and new_state != _STANCH_STATE:
+        direction_ok, direction_detail = False, f"状态改为 {new_state} 属于放量，走全复核"
+    elif change.get(nf) is not None and before.get(nf) not in (None, ""):
+        try:
+            old, new = float(before[nf]), float(change[nf])
+            direction_ok = new < old
+            direction_detail = (f"{op['num_label']} {old} → {new}（调小，止血）" if direction_ok
+                                else f"{op['num_label']} {old} → {new}（不是调小）")
+        except (TypeError, ValueError):
+            direction_ok, direction_detail = False, "数值无法比较"
+    elif new_state == _STANCH_STATE:
+        direction_ok, direction_detail = True, "暂停投放（止血）"
+    elif change.get(nf) is not None:
+        direction_ok, direction_detail = False, "拿不到当前值，无法确认是调小"
+    ok = add("stanch_direction", direction_ok, direction_detail) and ok
+
+    # ② 幅度封顶
+    max_pct = float(cfg.get("lingxing_fast_lane_max_pct") or 15)
+    pct_ok, pct_detail = True, "仅状态变更，无幅度"
+    if change.get(nf) is not None and before.get(nf):
+        try:
+            old, new = float(before[nf]), float(change[nf])
+            pct = abs(new - old) / old * 100 if old else 999
+            pct_ok = pct <= max_pct
+            pct_detail = f"幅度 {pct:.1f}% {'≤' if pct_ok else '>'} 上限 {max_pct:g}%"
+        except (TypeError, ValueError, ZeroDivisionError):
+            pct_ok, pct_detail = False, "无法计算幅度"
+    ok = add("magnitude", pct_ok, pct_detail) and ok
+
+    failed = [c["detail"] for c in checks if not c["ok"]]
+    return {
+        "eligible": bool(ok),
+        "reason": "小幅止血动作，免 AI 复核，仍需你点确认" if ok else "；".join(failed),
+        "checks": checks,
+        "max_pct": max_pct,
+    }
+
+
 def _verdict_status(reviewed_ok: bool, guard_ok: bool) -> str:
     if not guard_ok:
         return "guardrail_blocked"
@@ -429,21 +524,84 @@ def _verdict_status(reviewed_ok: bool, guard_ok: bool) -> str:
     return "awaiting_human"
 
 
+async def _refresh_live_before(intent: Dict[str, Any]) -> None:
+    """For modify-type ops, replace the recorded ``before`` with the LIVE value
+    read from LingXing (don't trust hand-typed/stale numbers for the magnitude
+    guardrail), and recompute change_pct. Best-effort: master off / not found
+    keeps the recorded value."""
+    op = OP_TYPES.get(intent.get("op_type") or "")
+    if not op or op["category"] == "add":
+        return
+    nf = op["num_field"]
+    try:
+        live = await _current_value(intent)
+    except Exception:  # noqa: BLE001
+        return
+    before = dict(intent.get("before") or {})
+    if live.get(nf) is not None:
+        before[nf] = live[nf]
+    if live.get("state"):
+        before.setdefault("state", live["state"])
+    intent["before"] = before
+    change = intent.get("change") or {}
+    if change.get(nf) is not None and before.get(nf):
+        try:
+            intent["change_pct"] = round(
+                (float(change[nf]) - float(before[nf])) / float(before[nf]) * 100, 1)
+        except (TypeError, ValueError, ZeroDivisionError):
+            logger.debug("intent 失败（旁路，已忽略）", exc_info=True)
+
+
+async def _process_ticket(tid: str) -> None:
+    """Background pipeline for a fresh ticket: live-before refresh → guardrails
+    → triple review → verdict. Runs after create_ticket() has already returned,
+    so the HTTP caller never blocks on LLM latency."""
+    t = get_ticket(tid)
+    if not t or t.get("status") != "reviewing":
+        return
+    intent = t["intent"] or {}
+    try:
+        await _refresh_live_before(intent)
+        t["intent"] = intent
+        guard = check_guardrails(intent)
+        t["guardrail"] = guard
+        if not guard["ok"]:
+            # hard-blocked by code — no point spending LLM reviews
+            t["status"] = "guardrail_blocked"
+            _save(t)
+            return
+        fast = fast_lane_decision(intent)
+        t["fast_lane"] = fast
+        _save(t)
+        if fast["eligible"]:
+            # 护栏已过 + 方向是止血 + 幅度小 + 还得人点确认 → 不再花十几秒过 LLM。
+            t["reviews"] = None
+            t["status"] = "awaiting_human"
+            _save(t)
+            return
+        rev = await review_intent(intent)
+        t["reviews"] = rev
+        t["status"] = _verdict_status(rev["approved"], guard["ok"])
+        _save(t)
+    except Exception as e:  # noqa: BLE001 — never leave a ticket stuck in reviewing
+        t["status"] = "failed"
+        t["error"] = f"复核流程异常：{e}"
+        _save(t)
+
+
 async def create_ticket(intent: Dict[str, Any], source: str = "manual") -> Dict[str, Any]:
-    """Create + auto-process a ticket: triple review + guardrails → awaiting_human
-    (or blocked/rejected). Nothing executes here."""
+    """Create a ticket and kick its review pipeline in the background.
+    Returns immediately with status ``reviewing``; guardrails + triple review
+    update it to awaiting_human / guardrail_blocked / review_rejected. Nothing
+    executes here."""
     t: Dict[str, Any] = {
         "id": uuid.uuid4().hex[:12], "created_at": _now(), "source": source,
         "status": "reviewing", "intent": intent, "reviews": None, "guardrail": None,
         "snapshot": None, "result": None, "decided_by": "", "error": "",
+        "fast_lane": None,
     }
     _save(t)
-    guard = check_guardrails(intent)
-    rev = await review_intent(intent)
-    t["guardrail"] = guard
-    t["reviews"] = rev
-    t["status"] = _verdict_status(rev["approved"], guard["ok"])
-    _save(t)
+    asyncio.create_task(_process_ticket(t["id"]), name=f"lingxing-ticket-{t['id']}")
     return t
 
 
@@ -549,8 +707,10 @@ def _op_summary(intent: Dict[str, Any]) -> str:
     return f"{intent.get('change')}"
 
 
-async def create_manual_ticket(payload: Dict[str, Any]) -> Dict[str, Any]:
-    """Build a ticket from a hand-entered operation (any supported op type)."""
+async def create_manual_ticket(payload: Dict[str, Any], source: str = "manual") -> Dict[str, Any]:
+    """Build a ticket from a hand-entered operation (any supported op type).
+
+    ``source`` 标明工单从哪来（自动化页的环节按它数「待人工」，例如 ``auto:neg_cleanup``）。"""
     op_type = payload.get("op_type")
     op = OP_TYPES.get(op_type or "")
     if not op:
@@ -573,7 +733,7 @@ async def create_manual_ticket(payload: Dict[str, Any]) -> Dict[str, Any]:
             intent["bid"] = float(payload["bid"])
         if payload.get("opt"):
             intent["opt"] = payload["opt"]
-        return await create_ticket(intent, source="manual")
+        return await create_ticket(intent, source=source)
 
     nf = op["num_field"]
     if not payload.get("target_id"):
@@ -590,16 +750,9 @@ async def create_manual_ticket(payload: Dict[str, Any]) -> Dict[str, Any]:
         before["state"] = payload["cur_state"]
     if not change:
         raise _gw.LingXingError("未指定任何改动（数值或状态）")
-    # prefer the LIVE current value (read from LingXing) for the magnitude
-    # guardrail + display — don't trust a hand-typed number.
-    try:
-        live = await _current_value({"op_type": op_type, "sid": payload["sid"], "target_id": str(payload["target_id"])})
-        if live.get(nf) is not None:
-            before[nf] = live[nf]
-        if live.get("state"):
-            before.setdefault("state", live["state"])
-    except Exception:  # noqa: BLE001
-        pass  # master may be off / not found → fall back to entered value
+    # NOTE: the LIVE current value is fetched in the background pipeline
+    # (_refresh_live_before) so ticket creation stays instant; the hand-typed
+    # value below is only the provisional display until then.
     change_pct = None
     if change.get(nf) is not None and before.get(nf):
         try:
@@ -614,11 +767,66 @@ async def create_manual_ticket(payload: Dict[str, Any]) -> Dict[str, Any]:
     }
     if payload.get("opt"):
         intent["opt"] = payload["opt"]
-    return await create_ticket(intent, source="manual")
+    return await create_ticket(intent, source=source)
+
+
+async def create_tickets_batch(payloads: List[Dict[str, Any]],
+                               source: str = "manual") -> Dict[str, Any]:
+    """Create many tickets at once (e.g. selected optimizer candidates). Each
+    ticket's review pipeline runs in the background; invalid payloads are
+    collected instead of failing the whole batch."""
+    created: List[str] = []
+    errors: List[Dict[str, Any]] = []
+    for i, p in enumerate((payloads or [])[:50]):
+        try:
+            t = await create_manual_ticket(dict(p), source=source)
+            created.append(t["id"])
+        except _gw.LingXingError as e:
+            errors.append({"index": i, "error": str(e),
+                           "target": p.get("target_name") or p.get("keyword_text") or p.get("target_id")})
+    return {"created": len(created), "tickets": created, "errors": errors}
+
+
+async def batch_tickets_action(action: str, ids: List[str], *,
+                               dry_run: bool = False) -> Dict[str, Any]:
+    """Confirm/reject a human-selected set of tickets. Confirms run strictly one
+    by one through the normal gate (every gate re-checked per ticket); a real
+    write failure stops the rest — the circuit breaker has already disabled the
+    operate switch at that point."""
+    if action not in ("confirm", "reject"):
+        raise _gw.LingXingError(f"未知批量动作: {action}")
+    results: List[Dict[str, Any]] = []
+    for tid in (ids or [])[:50]:
+        try:
+            if action == "confirm":
+                t = await confirm_ticket(tid, decided_by="human-batch", dry_run=dry_run)
+            else:
+                t = await reject_ticket(tid, decided_by="human-batch")
+            results.append({"id": tid, "ok": True, "status": t["status"]})
+        except _gw.LingXingError as e:
+            results.append({"id": tid, "ok": False, "error": str(e)})
+            if action == "confirm" and not dry_run:
+                break
+    return {"results": results,
+            "done": sum(1 for r in results if r["ok"]), "total": len(ids or [])}
 
 
 async def confirm_ticket(tid: str, decided_by: str = "human", dry_run: bool = False) -> Dict[str, Any]:
-    """Human-confirm + execute. Re-checks every gate at execution time."""
+    """确认并执行。执行前把每一道闸重新过一遍。
+
+    `decided_by` 不再只是一条审计字段，它现在**决定这次确认算不算数**：
+
+      · `human`  —— 永远允许（人点的）
+      · 其它（`agent` / 自动化）—— 只有「自主执行」档才允许
+
+    档位复用已有的两个设置，不新造概念（原来 `lingxing_operate_require_human`
+    只在状态接口里显示过，从没有任何地方执行它 —— 一个写着"需要人工确认"却不生效
+    的开关，比没有这个开关更危险）：
+
+      只读     lingxing_operate_enabled = false
+      逐项确认 enabled + require_human = true   （默认，真实账号该用这档）
+      自主执行 enabled + require_human = false  （测试账号 / 明确放开时）
+    """
     async with _op_lock:
         t = get_ticket(tid)
         if not t:
@@ -627,6 +835,10 @@ async def confirm_ticket(tid: str, decided_by: str = "human", dry_run: bool = Fa
             raise _gw.LingXingError(f"工单状态 {t['status']} 不可确认")
         if not _gw.is_operate_active():
             raise _gw.LingXingError("操作开关未开启（或已超时失效）")
+        if decided_by != "human" and bool(_hs.get("lingxing_operate_require_human", True)):
+            raise _gw.LingXingError(
+                "当前是「逐项确认」档：写操作必须由人确认。"
+                "要让 Agent 自主执行，请到「系统配置 → 领星」把执行档位切到「自主执行」。")
         # re-verify guardrails at execution time (defence in depth)
         guard = check_guardrails(t["intent"])
         if not guard["ok"]:

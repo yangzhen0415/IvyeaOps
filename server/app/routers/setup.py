@@ -20,8 +20,10 @@ from __future__ import annotations
 from app.core.proc import no_window_kwargs
 
 import asyncio
+import logging
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -39,6 +41,8 @@ from app.core import hub_settings as _hs
 from app.core.security import require_user
 from app.core.version import app_version
 
+logger = logging.getLogger("ivyea.routers.setup")
+
 router = APIRouter()
 
 # Mapping from the agent name the frontend sends to the npm package to install.
@@ -46,7 +50,7 @@ _INSTALLABLE: dict[str, str] = {
     "codex":  "@openai/codex",
     "claude": "@anthropic-ai/claude-code",
 }
-_COMPONENTS = {"hermes", "gbrain", "ollama", "codex", "claude", "all"}
+_COMPONENTS = {"ivyea-agent", "legacy", "hermes", "codex", "claude", "all"}
 _LATEST_RELEASE_API = "https://api.github.com/repos/Hector-xue/IvyeaOps/releases/latest"
 
 
@@ -88,13 +92,10 @@ def setup_status(_u: str = Depends(require_user)):
     )
 
     agents_found = {name: bool(_find_bin(name)) for name in RUNNER_ORDER}
-    agents_found["gbrain"] = bool(shutil.which("gbrain") or (Path.home() / ".bun" / "bin" / "gbrain.exe").exists())
-    agents_found["ollama"] = bool(
-        shutil.which("ollama")
-        or (Path.home() / "AppData" / "Local" / "Programs" / "Ollama" / "ollama.exe").exists()
-    )
-    any_agent_found = any(agents_found.get(name) for name in RUNNER_ORDER)
-    apimart_set: bool = bool(cfg.get("apimart_key"))
+    ivyea_found = bool(_ivyea_bin())
+    agents_found["ivyea-agent"] = ivyea_found
+    any_agent_found = ivyea_found or any(agents_found.get(name) for name in RUNNER_ORDER)
+    from app.services import image_model
 
     # Trigger the wizard only for genuine fresh installs.
     needs_setup = not setup_done and not password_set
@@ -106,7 +107,7 @@ def setup_status(_u: str = Depends(require_user)):
             "password_set": password_set,
             "any_agent_found": any_agent_found,
             "agents": agents_found,
-            "apimart_set": apimart_set,
+            "image_set": image_model.ready(),
         },
     }
 
@@ -148,6 +149,51 @@ def _runtime_root() -> Path:
         if (root / "scripts" / "install-components.ps1").is_file():
             return root
     return Path(__file__).resolve().parents[3]
+
+
+def _ivyea_bin(root: Path | None = None) -> str | None:
+    found = shutil.which("ivyea")
+    if found:
+        return found
+    root = root or _runtime_root()
+    candidates = [
+        root / "server" / ".venv" / "bin" / "ivyea",
+        root / "server" / ".venv" / "Scripts" / "ivyea.exe",
+        Path(sys.executable).resolve().parent / "ivyea",
+        Path(sys.executable).resolve().parent / "ivyea.exe",
+        Path.home() / ".local" / "bin" / "ivyea",
+    ]
+    for c in candidates:
+        if c.is_file() and (sys.platform == "win32" or os.access(c, os.X_OK)):
+            return str(c)
+    return None
+
+
+def _ivyea_install_shell(root: Path) -> str:
+    local = os.environ.get("IVYEA_AGENT_LOCAL", "").strip()
+    sibling = root.parent / "ivyea-agent"
+    if not local and sibling.is_dir():
+        local = str(sibling)
+    # **带上 [feishu] extra**：飞书接收端（卡片按钮回调 + 飞书对话）要用官方 SDK。
+    # 不带的话，用户配完飞书、卡片也收到了，一点按钮什么都不发生——而他没有
+    # 任何线索，因为缺的东西根本不在他机器上。装了它，接收端就跟着 agent 的
+    # serve 自动跑起来，用户一个按钮都不用点。
+    if local and Path(local).expanduser().is_dir():
+        target = "-e " + shlex.quote(str(Path(local).expanduser()) + "[feishu]")
+    else:
+        repo = os.environ.get("IVYEA_AGENT_REPO", "https://github.com/Hector-xue/ivyea-agent.git")
+        ref = os.environ.get("IVYEA_AGENT_REF", "main")
+        target = shlex.quote(f"ivyea-agent[feishu] @ git+{repo}@{ref}")
+
+    py = shlex.quote(sys.executable)
+    ivyea = shlex.quote(_ivyea_bin(root) or str(Path(sys.executable).resolve().parent / "ivyea"))
+    return (
+        f"{py} -m pip install {target} && "
+        'mkdir -p "$HOME/.ivyea/knowledge" "$HOME/.ivyea/models" && '
+        f"({ivyea} self doctor || true) && "
+        f"({ivyea} retrieval sync --json >/dev/null 2>&1 || true) && "
+        f"({ivyea} self service-start --host 127.0.0.1 --port 8765 || true)"
+    )
 
 
 def _windows_update_supported(root: Path) -> bool:
@@ -317,7 +363,7 @@ def _update_download_worker(url: str, dest: Path) -> None:
         try:
             dest.unlink(missing_ok=True)
         except OSError:
-            pass
+            logger.debug("dest.unlink 失败（旁路，已忽略）", exc_info=True)
 
 
 @router.post("/setup/update/download")
@@ -337,7 +383,7 @@ def update_download(_u: str = Depends(require_user)):
             with urllib.request.urlopen(req, timeout=6) as resp:
                 target = str(json.loads(resp.read().decode("utf-8", "replace")).get("tag_name") or "")
         except Exception:  # noqa: BLE001 — tag is cosmetic; download still proceeds
-            pass
+            logger.debug("urllib.request.Request 失败（旁路，已忽略）", exc_info=True)
         dest = Path(tempfile.gettempdir()) / "IvyeaOps-update.zip"
         _UPDATE_STATE.update(phase="downloading", percent=0, downloaded=0, total=0,
                              error="", zip_path="", target=target)
@@ -386,7 +432,7 @@ def update_install(_u: str = Depends(require_user)):
             fh.write(f"\n[update_install] triggered; ps={ps}; script={script}; "
                      f"zip={_UPDATE_STATE['zip_path']}\n")
     except Exception:
-        pass
+        logger.debug("log_path.parent.mkdir 失败（旁路，已忽略）", exc_info=True)
 
     # Launch via `cmd /c start` rather than a hidden detached Popen: `start` makes
     # the updater a brand-new independent process (survives this backend being
@@ -410,21 +456,9 @@ def update_install(_u: str = Depends(require_user)):
     return {"ok": True, "detail": "正在安装，服务即将重启。"}
 
 
-# Pin GBrain to a known-good commit. Upstream HEAD (v0.35+) changed the config
-# schema to require database_url and broke `init --pglite`, so an *unpinned*
-# install (what this used to do) left the 知识库 board erroring "No database URL".
-# Clean-reinstall (remove + cache rm) so an already-installed v0.35 is replaced.
-_GBRAIN_REF = "github:garrytan/gbrain#1a6b543cc536cb8c379ce30518390a38e6d2ee57"
-_GBRAIN_INSTALL_SH = (
-    'command -v bun >/dev/null || curl -fsSL https://bun.sh/install | bash; '
-    'export PATH="$HOME/.bun/bin:$PATH"; '
-    'bun remove -g gbrain >/dev/null 2>&1 || true; '
-    'bun pm cache rm >/dev/null 2>&1 || true; '
-    f'bun install -g {_GBRAIN_REF}; '
-    # On POSIX the gbrain bin is a symlink to src/cli.ts run via bun's shebang, so
-    # `gbrain` works directly (the "Blocked postinstall" is just pglite's migration).
-    'mkdir -p "$HOME/brain"; cd "$HOME/brain" && (gbrain init --pglite || true)'
-)
+# GBrain 的安装脚本已移除。知识库现在由 IvyeaAgent 自带，GBrain 只剩尚未迁完的
+# 旧读路径。它必须 pin 在某个 commit（上游 v0.35+ 改了配置 schema、废掉
+# `init --pglite`），装的时候还要先拉 bun —— 对新用户是纯负担且经常装不上。
 
 
 async def _component_install_stream(component: str) -> AsyncGenerator[str, None]:
@@ -446,23 +480,23 @@ async def _component_install_stream(component: str) -> AsyncGenerator[str, None]
             yield "data: __ERROR__\n\n"
             return
         cmd = [ps, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-Component", component]
-    elif component == "hermes":
+    elif component in {"all", "ivyea-agent"}:
+        cmd = ["bash", "-lc", _ivyea_install_shell(root)]
+    elif component in {"legacy", "hermes"}:
         cmd = ["bash", "-lc", "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash"]
-    elif component == "gbrain":
-        cmd = ["bash", "-lc", _GBRAIN_INSTALL_SH]
-    elif component == "ollama":
-        cmd = ["bash", "-lc", "command -v ollama >/dev/null || curl -fsSL https://ollama.com/install.sh | sh; ollama pull nomic-embed-text"]
     elif component in _INSTALLABLE:
         async for event in _npm_install_stream(component, _INSTALLABLE[component]):
             yield event
         return
     else:
-        cmd = ["bash", "-lc", "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash; " + _GBRAIN_INSTALL_SH]
+        cmd = ["bash", "-lc", "curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh | bash"]
 
     yield f"data: > {' '.join(cmd)}\n\n"
     env = {**os.environ}
     home = Path.home()
     extra = [
+        str(root / "server" / ".venv" / "bin"),
+        str(root / "server" / ".venv" / "Scripts"),
         str(home / ".bun" / "bin"),
         str(home / ".hermes" / "bin"),
         str(home / ".hermes" / "node" / "bin"),

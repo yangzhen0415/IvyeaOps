@@ -1,0 +1,2861 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Mark跨境说 · 产品装箱计算</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        }
+        
+        body {
+            background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+            color: #e2e8f0;
+            min-height: 100vh;
+            padding: 20px;
+        }
+        
+        .container {
+            max-width: 1600px;
+            margin: 0 auto;
+        }
+        
+        header {
+            text-align: center;
+            margin-bottom: 30px;
+            padding-bottom: 20px;
+            border-bottom: 1px solid rgba(255,255,255,0.1);
+        }
+        
+        h1 {
+            color: #60a5fa;
+            font-size: 2.8rem;
+            margin-bottom: 10px;
+            text-shadow: 0 2px 10px rgba(96, 165, 250, 0.3);
+        }
+        
+        .subtitle {
+            color: #94a3b8;
+            font-size: 1.1rem;
+        }
+        
+        .content {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 30px;
+        }
+        
+        .control-section {
+            flex: 1;
+            min-width: 400px;
+            background: rgba(30, 41, 59, 0.8);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .visualization-section {
+            flex: 1.5;
+            min-width: 400px;
+            background: rgba(30, 41, 59, 0.8);
+            border-radius: 15px;
+            padding: 25px;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            border: 1px solid rgba(96, 165, 250, 0.1);
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .section-title {
+            font-size: 1.5rem;
+            color: #38bdf8;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 2px solid #60a5fa;
+            display: flex;
+            align-items: center;
+        }
+        
+        .section-title i {
+            margin-right: 10px;
+        }
+        
+        .mode-tabs {
+            display: flex;
+            margin-bottom: 25px;
+            background: rgba(15, 23, 42, 0.7);
+            border-radius: 10px;
+            padding: 5px;
+        }
+        
+        .mode-tab {
+            flex: 1;
+            padding: 12px 15px;
+            text-align: center;
+            cursor: pointer;
+            font-weight: 600;
+            border-radius: 8px;
+            transition: all 0.3s;
+            font-size: 0.95rem;
+            color: #cbd5e1;
+        }
+        
+        .mode-tab.active {
+            background: #3b82f6;
+            color: white;
+            box-shadow: 0 3px 10px rgba(59, 130, 246, 0.3);
+        }
+        
+        .mode-tab:not(.active):hover {
+            background: rgba(51, 65, 85, 0.7);
+        }
+        
+        .input-group {
+            margin-bottom: 25px;
+        }
+        
+        .input-group h3 {
+            color: #38bdf8;
+            margin-bottom: 15px;
+            font-size: 1.2rem;
+            display: flex;
+            align-items: center;
+        }
+        
+        .input-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+        
+        label {
+            width: 120px;
+            font-weight: 600;
+            color: #cbd5e1;
+        }
+        
+        input[type="number"] {
+            flex: 1;
+            padding: 12px 15px;
+            background: rgba(15, 23, 42, 0.7);
+            border: 2px solid #475569;
+            border-radius: 8px;
+            font-size: 1rem;
+            color: #f1f5f9;
+            transition: all 0.3s;
+        }
+        
+        input[type="text"] {
+            flex: 1;
+            padding: 12px 15px;
+            background: rgba(15, 23, 42, 0.7);
+            border: 2px solid #475569;
+            border-radius: 8px;
+            font-size: 1rem;
+            color: #f1f5f9;
+            transition: all 0.3s;
+        }
+        
+        input[type="number"]:focus, input[type="text"]:focus {
+            border-color: #60a5fa;
+            box-shadow: 0 0 0 3px rgba(96, 165, 250, 0.2);
+            outline: none;
+        }
+        
+        .unit {
+            margin-left: 10px;
+            color: #94a3b8;
+        }
+        
+        .box-item {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            margin-bottom: 15px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .box-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 15px;
+        }
+        
+        .box-title {
+            font-weight: 600;
+            color: #60a5fa;
+            display: flex;
+            align-items: center;
+            flex: 1;
+        }
+        
+        .box-title-input {
+            background: transparent;
+            border: 1px solid #475569;
+            border-radius: 4px;
+            padding: 5px 10px;
+            font-size: 1rem;
+            font-weight: 600;
+            color: #60a5fa;
+            min-width: 150px;
+            max-width: 200px;
+        }
+        
+        .box-title-input:focus {
+            border-color: #60a5fa;
+            outline: none;
+        }
+        
+        .box-actions {
+            display: flex;
+            align-items: center;
+            gap: 5px;
+        }
+        
+        .toggle-visibility-btn {
+            background: #3b82f6;
+            color: white;
+            border: none;
+            padding: 5px 10px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            margin-left: 5px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+        }
+        
+        .toggle-visibility-btn:hover {
+            background: #2563eb;
+        }
+        
+        .toggle-visibility-btn.hidden {
+            background: #64748b;
+        }
+        
+        .toggle-visibility-btn.hidden:hover {
+            background: #475569;
+        }
+        
+        .remove-box {
+            background: #ef4444;
+            color: white;
+            border: none;
+            padding: 5px 10px;
+            border-radius: 4px;
+            cursor: pointer;
+            font-size: 0.9rem;
+            margin-left: 5px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 30px;
+            height: 30px;
+        }
+        
+        .remove-box:hover {
+            background: #dc2626;
+        }
+        
+        .box-inputs {
+            display: grid;
+            grid-template-columns: repeat(5, 1fr);
+            gap: 12px;
+        }
+        
+        .box-input {
+            display: flex;
+            flex-direction: column;
+        }
+        
+        .box-input label {
+            width: auto;
+            font-size: 0.85rem;
+            margin-bottom: 5px;
+            color: #94a3b8;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+        
+        .box-input input {
+            width: 100%;
+            padding: 10px 8px;
+            font-size: 0.9rem;
+        }
+        
+        .add-box-btn {
+            background: #10b981;
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            width: 100%;
+            margin-top: 10px;
+            transition: all 0.3s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .add-box-btn:hover {
+            background: #059669;
+            transform: translateY(-2px);
+        }
+        
+        .add-box-btn i {
+            margin-right: 10px;
+        }
+        
+        .weight-input {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            margin-top: 25px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .btn-group {
+            display: flex;
+            gap: 15px;
+            margin-top: 25px;
+        }
+        
+        .btn {
+            padding: 15px 25px;
+            font-size: 1.1rem;
+            border-radius: 10px;
+            cursor: pointer;
+            flex: 1;
+            border: none;
+            font-weight: 600;
+            transition: all 0.3s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        
+        .btn i {
+            margin-right: 10px;
+        }
+        
+        .btn-primary {
+            background: linear-gradient(90deg, #3b82f6, #1d4ed8);
+            color: white;
+            box-shadow: 0 5px 15px rgba(59, 130, 246, 0.3);
+        }
+        
+        .btn-primary:hover {
+            background: linear-gradient(90deg, #2563eb, #1e40af);
+            transform: translateY(-2px);
+            box-shadow: 0 7px 20px rgba(59, 130, 246, 0.4);
+        }
+        
+        .btn-secondary {
+            background: rgba(30, 41, 59, 0.9);
+            color: #cbd5e1;
+            border: 2px solid #475569;
+        }
+        
+        .btn-secondary:hover {
+            background: rgba(51, 65, 85, 0.9);
+            border-color: #60a5fa;
+        }
+        
+        .results {
+            background: linear-gradient(135deg, rgba(15, 23, 42, 0.9) 0%, rgba(30, 41, 59, 0.9) 100%);
+            border-radius: 10px;
+            padding: 20px;
+            margin-top: 25px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .result-item {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 12px;
+            padding-bottom: 12px;
+            border-bottom: 1px solid rgba(255,255,255,0.05);
+        }
+        
+        .result-label {
+            font-weight: 600;
+            color: #cbd5e1;
+        }
+        
+        .result-value {
+            font-weight: 700;
+            color: #fbbf24;
+            font-size: 1.2rem;
+        }
+        
+        .result-weight {
+            color: #10b981;
+            font-size: 1.3rem;
+        }
+        
+        .result-good {
+            color: #10b981;
+        }
+        
+        .result-bad {
+            color: #ef4444;
+        }
+        
+        .box-details {
+            margin-top: 15px;
+            max-height: 200px;
+            overflow-y: auto;
+        }
+        
+        .box-detail-item {
+            display: flex;
+            justify-content: space-between;
+            padding: 8px 10px;
+            background: rgba(15, 23, 42, 0.5);
+            margin-bottom: 5px;
+            border-radius: 5px;
+            font-size: 0.9rem;
+        }
+        
+        .box-detail-name {
+            color: #cbd5e1;
+        }
+        
+        .box-detail-count {
+            color: #fbbf24;
+            font-weight: 600;
+        }
+        
+        .visualization-container {
+            flex: 1;
+            position: relative;
+            border: 1px solid #475569;
+            border-radius: 10px;
+            overflow: hidden;
+            margin-top: 20px;
+            min-height: 500px;
+            background: linear-gradient(180deg, #0a0a1a 0%, #1a1a2e 100%);
+        }
+        
+        #box3d {
+            width: 100%;
+            height: 100%;
+            cursor: grab;
+            outline: none;
+        }
+        
+        #box3d:active {
+            cursor: grabbing;
+        }
+        
+        .visualization-info {
+            position: absolute;
+            top: 15px;
+            left: 15px;
+            background: rgba(15, 23, 42, 0.85);
+            color: white;
+            padding: 12px 20px;
+            border-radius: 20px;
+            font-weight: 600;
+            z-index: 10;
+            box-shadow: 0 3px 10px rgba(0,0,0,0.3);
+            backdrop-filter: blur(5px);
+            border: 1px solid rgba(96, 165, 250, 0.2);
+            max-width: calc(100% - 30px);
+        }
+        
+        .info-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 5px;
+        }
+        
+        .info-row:last-child {
+            margin-bottom: 0;
+        }
+        
+        .info-label {
+            color: #94a3b8;
+            margin-right: 10px;
+            font-size: 0.9rem;
+            min-width: 70px;
+        }
+        
+        .info-value {
+            color: #fbbf24;
+            font-weight: 700;
+        }
+        
+        .loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 1.2rem;
+            color: #ffffff;
+            background: rgba(0,0,0,0.7);
+            padding: 20px 30px;
+            border-radius: 10px;
+            backdrop-filter: blur(5px);
+            z-index: 5;
+        }
+        
+        .controls {
+            display: flex;
+            justify-content: space-between;
+            margin-top: 15px;
+            flex-wrap: wrap;
+            gap: 10px;
+        }
+        
+        .control-btn {
+            background-color: #3b82f6;
+            color: white;
+            border: none;
+            padding: 10px 15px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            flex: 1;
+            min-width: 120px;
+            justify-content: center;
+        }
+        
+        .control-btn:hover {
+            background-color: #2563eb;
+            transform: translateY(-2px);
+        }
+        
+        .control-btn i {
+            margin-right: 5px;
+        }
+        
+        .stats-container {
+            display: grid;
+            grid-template-columns: repeat(2, 1fr);
+            gap: 15px;
+            margin-top: 20px;
+        }
+        
+        .stat-box {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+            text-align: center;
+        }
+        
+        .stat-label {
+            font-size: 0.9rem;
+            color: #94a3b8;
+            margin-bottom: 5px;
+        }
+        
+        .stat-value {
+            font-size: 1.5rem;
+            font-weight: bold;
+            color: #fbbf24;
+        }
+        
+        .stat-weight {
+            color: #10b981;
+        }
+        
+        .efficiency-meter {
+            margin-top: 20px;
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .meter-label {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 10px;
+        }
+        
+        .meter-bar {
+            height: 20px;
+            background: #1e293b;
+            border-radius: 10px;
+            overflow: hidden;
+            position: relative;
+        }
+        
+        .meter-fill {
+            height: 100%;
+            background: linear-gradient(90deg, #10b981, #3b82f6);
+            border-radius: 10px;
+            transition: width 1s ease-in-out;
+        }
+        
+        .meter-value {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-weight: bold;
+            color: white;
+            text-shadow: 0 1px 2px rgba(0,0,0,0.5);
+        }
+        
+        .legend {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 15px;
+        }
+        
+        .legend-item {
+            display: flex;
+            align-items: center;
+            font-size: 0.9rem;
+            background: rgba(15, 23, 42, 0.7);
+            padding: 5px 10px;
+            border-radius: 6px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+            cursor: pointer;
+        }
+        
+        .legend-item:hover {
+            background: rgba(30, 41, 59, 0.9);
+        }
+        
+        .legend-color {
+            width: 20px;
+            height: 20px;
+            border-radius: 4px;
+            margin-right: 8px;
+        }
+        
+        .legend-hidden {
+            opacity: 0.4;
+        }
+        
+        .status-message {
+            background: rgba(239, 68, 68, 0.2);
+            border: 1px solid rgba(239, 68, 68, 0.5);
+            color: #fecaca;
+            padding: 10px 15px;
+            border-radius: 8px;
+            margin-top: 15px;
+            display: none;
+        }
+        
+        .arrangement-display {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 8px;
+            margin-top: 15px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .arrangement-display h4 {
+            color: #38bdf8;
+            margin-bottom: 10px;
+            font-size: 1rem;
+        }
+        
+        .arrangement-grid {
+            display: grid;
+            grid-template-columns: repeat(6, 1fr);
+            gap: 5px;
+            margin-top: 10px;
+        }
+        
+        .arrangement-cell {
+            aspect-ratio: 1;
+            background: rgba(59, 130, 246, 0.2);
+            border-radius: 4px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            color: #60a5fa;
+            font-weight: bold;
+            font-size: 0.8rem;
+        }
+        
+        .cell-occupied {
+            background: linear-gradient(135deg, #3b82f6, #1d4ed8);
+            color: white;
+        }
+        
+        .optimization-options {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 15px;
+            border-radius: 10px;
+            margin-bottom: 20px;
+            border: 1px solid rgba(96, 165, 250, 0.1);
+        }
+        
+        .optimization-options h3 {
+            color: #38bdf8;
+            margin-bottom: 10px;
+            font-size: 1.1rem;
+        }
+        
+        .option-row {
+            display: flex;
+            align-items: center;
+            margin-bottom: 10px;
+            justify-content: space-between;
+        }
+        
+        .option-label {
+            font-size: 0.9rem;
+            color: #cbd5e1;
+        }
+        
+        .option-value {
+            font-size: 0.9rem;
+            color: #fbbf24;
+        }
+        
+        .checkbox-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+        }
+        
+        .checkbox-label {
+            font-size: 0.9rem;
+            color: #cbd5e1;
+        }
+        
+        input[type="checkbox"] {
+            width: 18px;
+            height: 18px;
+            cursor: pointer;
+        }
+        
+        input[type="range"] {
+            flex: 1;
+            margin: 0 10px;
+        }
+        
+        .packing-stats {
+            margin-top: 15px;
+            padding: 10px;
+            background: rgba(15, 23, 42, 0.5);
+            border-radius: 8px;
+            font-size: 0.9rem;
+        }
+        
+        .packing-stats div {
+            margin-bottom: 5px;
+        }
+        
+        /* 超出外箱解决方案样式 */
+        .solution-section {
+            margin-top: 25px;
+            background: rgba(245, 158, 11, 0.1);
+            border-radius: 12px;
+            padding: 20px;
+            border: 1px solid rgba(245, 158, 11, 0.3);
+            display: none;
+        }
+        
+        .solution-box h3 {
+            color: #f59e0b;
+            margin-bottom: 15px;
+            font-size: 1.3rem;
+            display: flex;
+            align-items: center;
+            border-bottom: 2px solid #f59e0b;
+            padding-bottom: 10px;
+        }
+        
+        .solution-box h3 i {
+            margin-right: 10px;
+        }
+        
+        .solution-item {
+            background: rgba(15, 23, 42, 0.7);
+            padding: 12px 15px;
+            border-radius: 8px;
+            margin-bottom: 10px;
+            border-left: 4px solid #f59e0b;
+        }
+        
+        .solution-title {
+            font-weight: 600;
+            color: #fbbf24;
+            margin-bottom: 5px;
+            font-size: 1.1rem;
+        }
+        
+        .solution-detail {
+            color: #cbd5e1;
+            margin-bottom: 3px;
+            padding-left: 10px;
+        }
+        
+        .solution-count {
+            color: #ef4444;
+            font-weight: bold;
+            font-size: 1.2rem;
+        }
+        
+        .solution-actions {
+            margin-top: 15px;
+            display: flex;
+            gap: 10px;
+        }
+        
+        .solution-btn {
+            background: linear-gradient(90deg, #f59e0b, #d97706);
+            color: white;
+            border: none;
+            padding: 10px 20px;
+            border-radius: 8px;
+            cursor: pointer;
+            font-weight: 600;
+            flex: 1;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.3s;
+        }
+        
+        .solution-btn:hover {
+            background: linear-gradient(90deg, #eab308, #b45309);
+            transform: translateY(-2px);
+        }
+        
+        .solution-btn i {
+            margin-right: 8px;
+        }
+        
+        .box-detail-item .result-good {
+            color: #10b981;
+        }
+        
+        .box-detail-item .result-bad {
+            color: #ef4444;
+        }
+        
+        @media (max-width: 1024px) {
+            .box-inputs {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+        
+        @media (max-width: 768px) {
+            .content {
+                flex-direction: column;
+            }
+            
+            h1 {
+                font-size: 2rem;
+            }
+            
+            .box-inputs {
+                grid-template-columns: repeat(2, 1fr);
+            }
+            
+            .stats-container {
+                grid-template-columns: 1fr;
+            }
+            
+            .btn-group {
+                flex-direction: column;
+            }
+            
+            .visualization-info {
+                padding: 10px 15px;
+                font-size: 0.9rem;
+            }
+            
+            .control-section, .visualization-section {
+                min-width: 100%;
+            }
+            
+            .arrangement-grid {
+                grid-template-columns: repeat(4, 1fr);
+            }
+        }
+        
+        @media (max-width: 480px) {
+            .box-inputs {
+                grid-template-columns: 1fr;
+            }
+            
+            .visualization-info {
+                padding: 8px 12px;
+                font-size: 0.8rem;
+            }
+            
+            .arrangement-grid {
+                grid-template-columns: repeat(3, 1fr);
+            }
+        }
+    </style>
+    
+    <script defer src="/cargo-simulator/vendor/three.min.js"></script>
+    <script defer src="/cargo-simulator/vendor/OrbitControls.js"></script>
+</head>
+<body>
+    <div class="container">
+        <header><p style="color:#6e6e73;font-size:14px">填写外箱可用内尺寸。单品采用统一朝向排布；混装采用10mm网格保守估算，不代表最优解。重量单位 g，最大毛重单位 kg。实装前核对承重、缓冲与稳定性。</p>
+            <h1><i class="fas fa-boxes"></i> Mark跨境说 · 产品装箱计算</h1>
+            <p class="subtitle">多尺寸内盒混装 · 智能排列优化 · 零穿模排列 · 高空间利用率</p>
+        </header>
+        
+        <div class="content">
+            <div class="control-section">
+                <h2 class="section-title"><i class="fas fa-cogs"></i> 装箱控制</h2>
+                
+                <div class="mode-tabs">
+                    <div class="mode-tab active" id="tab-single">单尺寸装箱</div>
+                    <div class="mode-tab" id="tab-mixed">多尺寸混装</div>
+                </div>
+                
+                <div class="optimization-options">
+                    <h3><i class="fas fa-tools"></i> 优化选项</h3>
+                    <div class="option-row">
+                        <div class="option-label">排列间隙 (mm):</div>
+                        <div class="option-value" id="gap-value">2</div>
+                    </div>
+                    <input type="range" id="gap-slider" min="0" max="10" value="2" step="0.5">
+                    
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="allow-rotation" checked>
+                        <div class="checkbox-label">允许盒子旋转放置</div>
+                    </div>
+                    
+                    <div class="checkbox-group">
+                        <input type="checkbox" id="smart-packing" disabled checked>
+                        <div class="checkbox-label">智能排列优化</div>
+                    </div>
+                </div>
+                
+                <div class="input-group">
+                    <h3><i class="fas fa-cube"></i> 外箱尺寸 (毫米)</h3>
+                    <div class="input-row">
+                        <label for="outer-length">长度：</label>
+                        <input type="number" id="outer-length" min="1" value="565">
+                        <span class="unit">mm</span>
+                    </div>
+                    <div class="input-row">
+                        <label for="outer-width">宽度：</label>
+                        <input type="number" id="outer-width" min="1" value="330">
+                        <span class="unit">mm</span>
+                    </div>
+                    <div class="input-row">
+                        <label for="outer-height">高度：</label>
+                        <input type="number" id="outer-height" min="1" value="520">
+                        <span class="unit">mm</span>
+                    </div>
+                </div>
+                
+                <div id="single-box-section">
+                    <div class="input-group">
+                        <h3><i class="fas fa-box"></i> 内盒尺寸 (毫米)</h3>
+                        <div class="input-row">
+                            <label for="inner-length">长度：</label>
+                            <input type="number" id="inner-length" min="1" value="250">
+                            <span class="unit">mm</span>
+                        </div>
+                        <div class="input-row">
+                            <label for="inner-width">宽度：</label>
+                            <input type="number" id="inner-width" min="1" value="250">
+                            <span class="unit">mm</span>
+                        </div>
+                        <div class="input-row">
+                            <label for="inner-height">高度：</label>
+                            <input type="number" id="inner-height" min="1" value="50">
+                            <span class="unit">mm</span>
+                        </div>
+                        <div class="input-row">
+                            <label for="inner-count">数量：</label>
+                            <input type="number" id="inner-count" min="1" value="24">
+                            <span class="unit">个</span>
+                        </div>
+                    </div>
+                    
+                    <div class="arrangement-display" id="single-arrangement-display">
+                        <h4><i class="fas fa-th-large"></i> 排列方式预览</h4>
+                        <div>排列方式: <span id="single-arrangement-text">智能排列优化</span></div>
+                        <div class="packing-stats" id="packing-stats">
+                            <!-- 装箱统计会动态生成 -->
+                        </div>
+                    </div>
+                </div>
+                
+                <div id="mixed-box-section" style="display: none;">
+                    <div class="input-group">
+                        <h3><i class="fas fa-layer-group"></i> 混装内盒设置</h3>
+                        <div id="mixed-boxes-container">
+                            <!-- 动态添加的混装内盒会在这里显示 -->
+                            <div class="box-item" data-id="1" data-visible="true">
+                                <div class="box-header">
+                                    <div class="box-title">
+                                        <input type="text" class="box-title-input" value="黄色盒子" style="background: transparent; border: 1px solid #475569; border-radius: 4px; padding: 5px 10px; color: #fbbf24; font-weight: 600; min-width: 150px;">
+                                    </div>
+                                    <div class="box-actions">
+                                        <button class="toggle-visibility-btn" data-id="1" title="隐藏/显示此类型盒子">
+                                            <i class="fas fa-eye"></i>
+                                        </button>
+                                        <button class="remove-box" onclick="removeMixedBox(this)" title="删除此类型盒子">
+                                            <i class="fas fa-times"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-inputs">
+                                    <div class="box-input">
+                                        <label>长度 (mm)</label>
+                                        <input type="number" class="mixed-length" value="250" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>宽度 (mm)</label>
+                                        <input type="number" class="mixed-width" value="250" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>高度 (mm)</label>
+                                        <input type="number" class="mixed-height" value="50" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>数量 (个)</label>
+                                        <input type="number" class="mixed-count" value="12" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>单重 (g)</label>
+                                        <input type="number" class="mixed-weight" value="200" min="1">
+                                    </div>
+                                </div>
+                            </div>
+                            
+                            <div class="box-item" data-id="2" data-visible="true">
+                                <div class="box-header">
+                                    <div class="box-title">
+                                        <input type="text" class="box-title-input" value="蓝色盒子" style="background: transparent; border: 1px solid #475569; border-radius: 4px; padding: 5px 10px; color: #3b82f6; font-weight: 600; min-width: 150px;">
+                                    </div>
+                                    <div class="box-actions">
+                                        <button class="toggle-visibility-btn" data-id="2" title="隐藏/显示此类型盒子">
+                                            <i class="fas fa-eye"></i>
+                                        </button>
+                                        <button class="remove-box" onclick="removeMixedBox(this)" title="删除此类型盒子">
+                                            <i class="fas fa-times"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="box-inputs">
+                                    <div class="box-input">
+                                        <label>长度 (mm)</label>
+                                        <input type="number" class="mixed-length" value="150" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>宽度 (mm)</label>
+                                        <input type="number" class="mixed-width" value="100" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>高度 (mm)</label>
+                                        <input type="number" class="mixed-height" value="80" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>数量 (个)</label>
+                                        <input type="number" class="mixed-count" value="8" min="1">
+                                    </div>
+                                    <div class="box-input">
+                                        <label>单重 (g)</label>
+                                        <input type="number" class="mixed-weight" value="150" min="1">
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                        
+                        <button class="add-box-btn" id="add-mixed-box">
+                            <i class="fas fa-plus"></i> 添加内盒类型
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="weight-input"><div class="input-row"><label for="gross-limit">最大毛重：</label><input id="gross-limit" type="number" min="0" value="0" step="0.1"><span class="unit">kg（0不限）</span></div>
+                    <h3><i class="fas fa-weight-hanging"></i> 重量设置</h3>
+                    <div class="input-row">
+                        <label for="box-weight">内盒单重：</label>
+                        <input type="number" id="box-weight" min="1" value="200">
+                        <span class="unit">g</span>
+                    </div>
+                    <div class="input-row">
+                        <label for="outer-weight">外箱自重：</label>
+                        <input type="number" id="outer-weight" min="1" value="500">
+                        <span class="unit">g</span>
+                    </div>
+                </div>
+                
+                <div class="btn-group">
+                    <button class="btn btn-primary" id="calculate">
+                        <i class="fas fa-calculator"></i> 计算装箱方案
+                    </button>
+                    <button class="btn btn-secondary" id="reset-values">
+                        <i class="fas fa-redo"></i> 重置为默认值
+                    </button>
+                </div>
+                
+                <div class="results">
+                    <h3><i class="fas fa-chart-bar"></i> 计算结果</h3>
+                    <div class="result-item">
+                        <span class="result-label">总内盒数量：</span>
+                        <span class="result-value" id="total-count">0</span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">空间利用率：</span>
+                        <span class="result-value" id="space-efficiency">0%</span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">总重量：</span>
+                        <span class="result-value result-weight" id="total-weight">0.00 kg</span>
+                    </div>
+                    <div class="result-item">
+                        <span class="result-label">剩余空间：</span>
+                        <span class="result-value" id="remaining-space">长:0.0cm 宽:0.0cm 高:0.0cm</span>
+                    </div>
+                    
+                    <div id="mixed-details" style="display: none;">
+                        <div class="box-details">
+                            <!-- 混装详情会在这里动态生成 -->
+                        </div>
+                    </div>
+                </div>
+                
+                <!-- 超出外箱解决方案区域 -->
+                <div class="solution-section" id="solution-section">
+                    <div class="solution-box">
+                        <h3><i class="fas fa-exclamation-triangle"></i> 超出外箱解决方案</h3>
+                        <div class="solution-content" id="solution-content">
+                            <!-- 解决方案内容会动态生成 -->
+                        </div>
+                        <div class="solution-actions">
+                            <button class="solution-btn" id="auto-adjust-btn">
+                                <i class="fas fa-magic"></i> 自动调整数量
+                            </button>
+                        </div>
+                    </div>
+                </div>
+                
+                <div class="stats-container">
+                    <div class="stat-box">
+                        <div class="stat-label">内盒总体积</div>
+                        <div class="stat-value" id="inner-volume">0 mm³</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">外箱体积</div>
+                        <div class="stat-value" id="outer-volume">0 mm³</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">内盒总重量</div>
+                        <div class="stat-value stat-weight" id="boxes-weight">0.00 kg</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">外箱重量</div>
+                        <div class="stat-value" id="outer-box-weight">0.00 kg</div>
+                    </div>
+                </div>
+                
+                <div class="efficiency-meter">
+                    <div class="meter-label">
+                        <span>空间利用效率</span>
+                        <span id="efficiency-value">0%</span>
+                    </div>
+                    <div class="meter-bar">
+                        <div class="meter-fill" id="meter-fill" style="width: 0%"></div>
+                        <div class="meter-value" id="meter-value">0%</div>
+                    </div>
+                </div>
+                
+                <div class="status-message" id="status-message">
+                    <i class="fas fa-exclamation-triangle"></i> <span id="message-text"></span>
+                </div>
+            </div>
+            
+            <div class="visualization-section">
+                <h2 class="section-title"><i class="fas fa-cube"></i> 3D装箱效果图</h2>
+                
+                <div class="visualization-info" id="visualization-info">
+                    <div class="info-row">
+                        <span class="info-label"><i class="fas fa-boxes"></i> 装箱总数:</span>
+                        <span class="info-value" id="info-total-count">0 个</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label"><i class="fas fa-th-large"></i> 排列方式:</span>
+                        <span class="info-value" id="info-arrangement">智能排列</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label"><i class="fas fa-weight-hanging"></i> 总重量:</span>
+                        <span class="info-value" id="info-total-weight">0.00 kg</span>
+                    </div>
+                    <div class="info-row">
+                        <span class="info-label"><i class="fas fa-ruler"></i> 剩余空间:</span>
+                        <span class="info-value" id="info-remaining-space">长:0.0cm 宽:0.0cm 高:0.0cm</span>
+                    </div>
+                </div>
+                
+                <div class="visualization-container">
+                    <div id="box3d" tabindex="0"></div>
+                    <div class="loading" id="loading">
+                        <i class="fas fa-spinner fa-spin"></i> 加载3D视图...
+                    </div>
+                </div>
+                
+                <div class="legend" id="color-legend">
+                    <!-- 颜色图例会动态生成 -->
+                </div>
+                
+                <div class="controls">
+                    <button class="control-btn" id="reset-view">
+                        <i class="fas fa-sync-alt"></i> 重置视图
+                    </button>
+                    <button class="control-btn" id="toggle-wireframe">
+                        <i class="fas fa-th"></i> 切换网格
+                    </button>
+                    <button class="control-btn" id="toggle-boxes">
+                        <i class="fas fa-eye"></i> 隐藏所有盒子
+                    </button>
+                    <button class="control-btn" id="toggle-outer">
+                        <i class="fas fa-box"></i> 隐藏外箱
+                    </button>
+                    <button class="control-btn" id="show-all-boxes">
+                        <i class="fas fa-eye"></i> 显示所有盒子
+                    </button>
+                </div>
+                
+                <div style="margin-top: 20px; color: #94a3b8; font-size: 0.9rem;">
+                    <i class="fas fa-info-circle"></i> 提示: 使用鼠标拖拽旋转视图，滚轮缩放，右键拖拽平移。可以在左侧隐藏/显示特定类型的盒子。
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // 全局变量
+        let scene, camera, renderer, controls;
+        let outerBox, innerBoxes = [];
+        let isWireframe = false;
+        let showBoxes = true;
+        let showOuter = true;
+        let currentMode = 'single';
+        let mixedBoxId = 3;
+        let boxColors = [
+            0xfbbf24,  // 黄色 - 盒子类型1
+            0x3b82f6,  // 蓝色 - 盒子类型2
+            0xef4444,  // 红色 - 盒子类型3
+            0x8b5cf6,  // 紫色 - 盒子类型4
+            0x10b981,  // 绿色 - 盒子类型5
+            0xec4899,  // 粉色 - 盒子类型6
+            0x06b6d4,  // 青色 - 盒子类型7
+            0x84cc16,  // 黄绿色 - 盒子类型8
+            0xf97316,  // 橙色 - 盒子类型9
+            0x6366f1,  // 靛蓝色 - 盒子类型10
+            0xff6b6b,  // 亮红色 - 盒子类型11
+            0x4ecdc4,  // 青绿色 - 盒子类型12
+            0xffd166,  // 亮黄色 - 盒子类型13
+            0x118ab2,  // 深蓝色 - 盒子类型14
+            0x06d6a0,  // 亮绿色 - 盒子类型15
+            0xff9f1c,  // 橙色2 - 盒子类型16
+            0x7209b7,  // 紫色2 - 盒子类型17
+            0x3a86ff,  // 亮蓝色 - 盒子类型18
+            0xfb5607,  // 橙红色 - 盒子类型19
+            0x8338ec   // 紫罗兰 - 盒子类型20
+        ];
+        
+        // 配置
+        let GAP_MM = 2;
+        let ALLOW_ROTATION = true;
+        let SMART_PACKING = true;
+        
+        // 存储上一次的计算结果
+        let lastMixedPackingResult = null;
+        
+        // 初始化3D场景
+        function init3DScene() {
+            const container = document.getElementById('box3d');
+            
+            // 创建场景
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x0a0a1a);
+            
+            // 创建相机
+            camera = new THREE.PerspectiveCamera(45, container.clientWidth / container.clientHeight, 1, 10000);
+            camera.position.set(1200, 800, 1200);
+            
+            // 创建渲染器
+            renderer = new THREE.WebGLRenderer({ 
+                antialias: true,
+                alpha: true,
+                precision: 'highp'
+            });
+            renderer.setSize(container.clientWidth, container.clientHeight);
+            renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25));
+            renderer.shadowMap.enabled = false;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            container.appendChild(renderer.domElement);
+            
+            // 添加轨道控制
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.addEventListener("change", requestRender);
+            requestRender();
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.minDistance = 10;
+            controls.maxDistance = 5000;
+            controls.maxPolarAngle = Math.PI;
+            controls.enablePan = true;
+            controls.zoomSpeed = 0.8;
+            controls.panSpeed = 0.5;
+            controls.rotateSpeed = 0.8;
+            
+            // 添加光源
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.5);
+            scene.add(ambientLight);
+            
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            directionalLight.position.set(1000, 1500, 1000);
+            directionalLight.castShadow = false;
+            directionalLight.shadow.mapSize.width = 512;
+            directionalLight.shadow.mapSize.height = 512;
+            scene.add(directionalLight);
+            
+            const fillLight = new THREE.DirectionalLight(0xffffff, 0.3);
+            fillLight.position.set(-500, 500, -500);
+            scene.add(fillLight);
+            
+            // 初始渲染
+            animate();
+            
+            // 隐藏加载提示
+            document.getElementById('loading').style.display = 'none';
+            
+            // 窗口大小调整事件
+            window.addEventListener('resize', onWindowResize);
+        }
+        
+        // 窗口大小调整
+        function onWindowResize() {
+            requestRender();
+            const container = document.getElementById('box3d');
+            camera.aspect = container.clientWidth / container.clientHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(container.clientWidth, container.clientHeight);
+        }
+        
+        // 动画循环
+        let lastRender = 0;
+        let renderUntil = 0;
+        function animate(now = 0) {
+            requestAnimationFrame(animate);
+            if (document.hidden || now - lastRender < 33) return;
+            lastRender = now;
+            if (controls) controls.update();
+            if (now < renderUntil) renderer.render(scene, camera);
+        }
+        function requestRender() { renderUntil = performance.now() + 1500; }
+        document.addEventListener("visibilitychange", requestRender);
+        
+        // 清理3D场景
+        function clear3DScene() {
+            if (outerBox) {
+                if (outerBox.geometry) outerBox.geometry.dispose();
+                if (outerBox.material) outerBox.material.dispose();
+                scene.remove(outerBox);
+                outerBox = null;
+            }
+            
+            innerBoxes.forEach(box => {
+                if (box.geometry) box.geometry.dispose();
+                if (box.material) box.material.dispose();
+                scene.remove(box);
+            });
+            innerBoxes = [];
+        }
+        
+        // 生成所有可能的旋转方向
+        
+function grossLimit(){const v=Number(document.getElementById('gross-limit').value);return v>0?v*1000:Infinity;}
+function weightCapacity(){const tare=Number(document.getElementById('outer-weight').value),unit=Number(document.getElementById('box-weight').value);return unit>0?Math.max(0,Math.floor((grossLimit()-tare)/unit)):Infinity;}
+
+function generateOrientations(length, width, height) {
+            const orientations = [
+                { l: length, w: width, h: height, name: "正常" },
+                { l: length, w: height, h: width, name: "旋转1" },
+                { l: width, w: length, h: height, name: "旋转2" },
+                { l: width, w: height, h: length, name: "旋转3" },
+                { l: height, w: length, h: width, name: "旋转4" },
+                { l: height, w: width, h: length, name: "旋转5" }
+            ];
+            
+            // 去重（避免相同尺寸的重复方向）
+            const unique = [];
+            const seen = new Set();
+            
+            for (const orient of orientations) {
+                const key = `${orient.l},${orient.w},${orient.h}`;
+                if (!seen.has(key)) {
+                    seen.add(key);
+                    unique.push(orient);
+                }
+            }
+            
+            return unique;
+        }
+        
+        // 智能单尺寸装箱算法 - 完全填充空间
+        function calculateSinglePacking() {
+            const outerLength = parseFloat(document.getElementById('outer-length').value);
+            const outerWidth = parseFloat(document.getElementById('outer-width').value);
+            const outerHeight = parseFloat(document.getElementById('outer-height').value);
+            
+            const innerLength = parseFloat(document.getElementById('inner-length').value);
+            const innerWidth = parseFloat(document.getElementById('inner-width').value);
+            const innerHeight = parseFloat(document.getElementById('inner-height').value);
+            
+            const requestedCount = parseInt(document.getElementById('inner-count').value);
+            const innerCount = Math.min(requestedCount, weightCapacity());
+            const boxWeight = parseFloat(document.getElementById('box-weight').value);
+            const outerWeight = parseFloat(document.getElementById('outer-weight').value);
+            
+            // 生成所有可能的方向
+            const orientations = ALLOW_ROTATION ? 
+                generateOrientations(innerLength, innerWidth, innerHeight) :
+                [{ l: innerLength, w: innerWidth, h: innerHeight, name: "正常" }];
+            
+            let bestSolution = null;
+            let bestCount = 0;
+            let bestVolume = 0;
+            let bestArrangements = [];
+            
+            // 尝试每种方向组合
+            for (const orient of orientations) {
+                const boxL = orient.l;
+                const boxW = orient.w;
+                const boxH = orient.h;
+                
+                // 计算最大整数放置数量
+                const maxX = Math.floor((outerLength + GAP_MM) / (boxL + GAP_MM));
+                const maxY = Math.floor((outerWidth + GAP_MM) / (boxW + GAP_MM));
+                const maxZ = Math.floor((outerHeight + GAP_MM) / (boxH + GAP_MM));
+                
+                const maxBoxes = maxX * maxY * maxZ;
+                const actualBoxes = Math.min(maxBoxes, innerCount);
+                
+                if (actualBoxes > bestCount) {
+                    bestCount = actualBoxes;
+                    bestSolution = {
+                        boxL, boxW, boxH,
+                        maxX, maxY, maxZ,
+                        actualBoxes,
+                        orientation: orient.name
+                    };
+                    bestVolume = actualBoxes * boxL * boxW * boxH;
+                    bestArrangements = [{ x: maxX, y: maxY, z: Math.ceil(actualBoxes / (maxX * maxY)) }];
+                }
+                
+                // 装箱估算：尝试分层填充
+                if (false) { // Original layered heuristic omitted: its totals and preview disagree.
+                    // 尝试在剩余空间中放置不同方向的盒子
+                    for (let zLayers = 1; zLayers <= maxZ; zLayers++) {
+                        const zUsed = zLayers * boxH + (zLayers - 1) * GAP_MM;
+                        const remainingHeight = outerHeight - zUsed - GAP_MM;
+                        
+                        if (remainingHeight > boxH) {
+                            // 在剩余高度中尝试其他方向
+                            for (const otherOrient of orientations) {
+                                if (otherOrient.name === orient.name) continue;
+                                
+                                const otherL = otherOrient.l;
+                                const otherW = otherOrient.w;
+                                const otherH = otherOrient.h;
+                                
+                                const maxZ2 = Math.floor((remainingHeight + GAP_MM) / (otherH + GAP_MM));
+                                if (maxZ2 > 0) {
+                                    const maxX2 = Math.floor((outerLength + GAP_MM) / (otherL + GAP_MM));
+                                    const maxY2 = Math.floor((outerWidth + GAP_MM) / (otherW + GAP_MM));
+                                    
+                                    const totalBoxes = actualBoxes + (maxX2 * maxY2 * maxZ2);
+                                    if (totalBoxes <= innerCount && totalBoxes > bestCount) {
+                                        bestCount = totalBoxes;
+                                        bestSolution = {
+                                            boxL, boxW, boxH,
+                                            maxX, maxY, maxZ: zLayers,
+                                            actualBoxes: totalBoxes,
+                                            orientation: `${orient.name}+${otherOrient.name}`
+                                        };
+                                        bestVolume = actualBoxes * boxL * boxW * boxH + 
+                                                    (maxX2 * maxY2 * maxZ2) * otherL * otherW * otherH;
+                                        bestArrangements = [
+                                            { x: maxX, y: maxY, z: zLayers, type: 1 },
+                                            { x: maxX2, y: maxY2, z: maxZ2, type: 2, offsetZ: zLayers }
+                                        ];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            
+            // 计算体积和重量
+            const outerVolume = outerLength * outerWidth * outerHeight;
+            const totalBoxWeightG = bestCount * boxWeight;
+            const totalWeightG = totalBoxWeightG + outerWeight;
+            const totalWeightKg = (totalWeightG / 1000).toFixed(2);
+            const boxesWeightKg = (totalBoxWeightG / 1000).toFixed(2);
+            const outerWeightKg = (outerWeight / 1000).toFixed(2);
+            
+            // 计算空间利用率
+            const spaceEfficiency = bestCount > 0 ? ((bestVolume / outerVolume) * 100).toFixed(1) : "0";
+            
+            // 检查是否超出外箱容量
+            const isOversize = requestedCount > bestCount;
+            let oversizeBoxes = [];
+            if (isOversize) {
+                const missing = requestedCount - bestCount;
+                oversizeBoxes.push({
+                    name: "内盒",
+                    count: requestedCount,
+                    placed: bestCount,
+                    missing: missing,
+                    dimensions: `${innerLength}×${innerWidth}×${innerHeight}mm`
+                });
+            }
+            
+            // 更新装箱统计
+            updatePackingStats(bestSolution, bestArrangements);
+            
+            return {
+                success: bestCount >= requestedCount,
+                solution: bestSolution,
+                arrangements: bestArrangements,
+                outerDimensions: { length: outerLength, width: outerWidth, height: outerHeight },
+                innerDimensions: { length: innerLength, width: innerWidth, height: innerHeight },
+                innerCount: bestCount,
+                maxPossible: bestCount,
+                volumeUsage: spaceEfficiency,
+                totalWeight: totalWeightKg,
+                boxesWeight: boxesWeightKg,
+                outerWeight: outerWeightKg,
+                outerVolume: outerVolume,
+                totalInnerVolume: bestVolume,
+                orientations: orientations,
+                oversizeBoxes: oversizeBoxes,
+                solutionText: isOversize ? `超出外箱容量，需要拿出 ${requestedCount - bestCount} 个盒子` : ""
+            };
+        }
+        
+        // 计算剩余空间
+        function calculateRemainingSpace(result) {
+            if (!result) return { length: 0, width: 0, height: 0 };
+            
+            const outerLength = result.outerDimensions.length;
+            const outerWidth = result.outerDimensions.width;
+            const outerHeight = result.outerDimensions.height;
+            
+            if (currentMode === 'single') {
+                // 单尺寸模式
+                if (result.solution) {
+                    const usedLength = result.solution.maxX * result.solution.boxL + (result.solution.maxX - 1) * GAP_MM;
+                    const usedWidth = result.solution.maxY * result.solution.boxW + (result.solution.maxY - 1) * GAP_MM;
+                    const usedHeight = Math.ceil(result.innerCount / (result.solution.maxX * result.solution.maxY)) * 
+                                      result.solution.boxH + 
+                                      (Math.ceil(result.innerCount / (result.solution.maxX * result.solution.maxY)) - 1) * GAP_MM;
+                    
+                    return {
+                        length: Math.max(0, outerLength - usedLength) / 10, // 转换为厘米
+                        width: Math.max(0, outerWidth - usedWidth) / 10,
+                        height: Math.max(0, outerHeight - usedHeight) / 10
+                    };
+                }
+            } else {
+                // 混装模式 - 计算已放置盒子的最大边界
+                let maxX = 0, maxY = 0, maxZ = 0;
+                
+                if (result.placements && result.placements.length > 0) {
+                    result.placements.forEach(placement => {
+                        const endX = placement.x + placement.l;
+                        const endY = placement.y + placement.w;
+                        const endZ = placement.z + placement.h;
+                        
+                        maxX = Math.max(maxX, endX);
+                        maxY = Math.max(maxY, endY);
+                        maxZ = Math.max(maxZ, endZ);
+                    });
+                } else {
+                    // 如果没有精确放置位置，使用简单估算
+                    result.placedBoxes.forEach(box => {
+                        // 简单估算已用空间（每层放置6个盒子）
+                        const perLayer = 6; // 简单假设每层放6个
+                        const layers = Math.ceil(box.placed / perLayer);
+                        const estimatedHeight = layers * box.height + (layers - 1) * GAP_MM;
+                        
+                        maxZ = Math.max(maxZ, estimatedHeight);
+                    });
+                    
+                    maxX = outerLength * 0.8; // 估计使用80%的长度
+                    maxY = outerWidth * 0.8;  // 估计使用80%的宽度
+                }
+                
+                return {
+                    length: Math.max(0, outerLength - maxX) / 10, // 转换为厘米
+                    width: Math.max(0, outerWidth - maxY) / 10,
+                    height: Math.max(0, outerHeight - maxZ) / 10
+                };
+            }
+            
+            return { length: 0, width: 0, height: 0 };
+        }
+        
+        // 更新装箱统计
+        function updatePackingStats(solution, arrangements) {
+            const statsContainer = document.getElementById('packing-stats');
+            if (!solution) {
+                statsContainer.innerHTML = '<div>未找到有效方案</div>';
+                return;
+            }
+            
+            let statsHtml = '';
+            
+            if (arrangements.length === 1) {
+                const arr = arrangements[0];
+                statsHtml = `
+                    <div>排列: ${arr.x} × ${arr.y} × ${arr.z}</div>
+                    <div>方向: ${solution.orientation}</div>
+                    <div>盒数: ${solution.actualBoxes} 个</div>
+                `;
+            } else {
+                statsHtml = '<div>多层混合排列:</div>';
+                arrangements.forEach((arr, idx) => {
+                    const layerType = arr.type === 1 ? '底层' : '上层';
+                    const offset = arr.offsetZ ? ` (Z偏移: ${arr.offsetZ}层)` : '';
+                    statsHtml += `
+                        <div>${layerType}: ${arr.x} × ${arr.y} × ${arr.z}${offset}</div>
+                    `;
+                });
+                statsHtml += `<div>总盒数: ${solution.actualBoxes} 个</div>`;
+            }
+            
+            statsContainer.innerHTML = statsHtml;
+        }
+        
+        // 智能混装装箱算法 - 添加超出外箱检测
+        function calculateMixedPacking() {
+            const outerLength = parseFloat(document.getElementById('outer-length').value);
+            const outerWidth = parseFloat(document.getElementById('outer-width').value);
+            const outerHeight = parseFloat(document.getElementById('outer-height').value);
+            const outerWeight = parseFloat(document.getElementById('outer-weight').value);
+            
+            // 获取所有混装内盒
+            const mixedBoxes = [];
+            const boxItems = document.querySelectorAll('#mixed-boxes-container .box-item');
+            
+            boxItems.forEach((item, index) => {
+                const length = parseFloat(item.querySelector('.mixed-length').value) || 0;
+                const width = parseFloat(item.querySelector('.mixed-width').value) || 0;
+                const height = parseFloat(item.querySelector('.mixed-height').value) || 0;
+                const count = parseInt(item.querySelector('.mixed-count').value) || 0;
+                const weight = parseFloat(item.querySelector('.mixed-weight').value) || 0;
+                const titleInput = item.querySelector('.box-title-input');
+                const boxName = titleInput ? titleInput.value : `盒子类型 ${index + 1}`;
+                const boxId = parseInt(item.dataset.id);
+                const isVisible = item.dataset.visible === 'true';
+                
+                if (length > 0 && width > 0 && height > 0 && count > 0 && weight >= 0) {
+                    mixedBoxes.push({
+                        id: boxId,
+                        length: length,
+                        width: width,
+                        height: height,
+                        count: count,
+                        weight: weight,
+                        volume: length * width * height,
+                        color: boxColors[(boxId - 1) % boxColors.length],
+                        name: boxName,
+                        visible: isVisible
+                    });
+                }
+            });
+            
+            if (mixedBoxes.length === 0) {
+                showStatusMessage("请至少添加一种有效的内盒类型", "error");
+                return null;
+            }
+            
+            // 按体积从大到小排序
+            mixedBoxes.sort((a, b) => b.volume - a.volume);
+            
+            // 创建3D空间网格
+            const gridSize = 10; // 10mm网格精度
+            const gridX = Math.ceil(outerLength / gridSize);
+            const gridY = Math.ceil(outerWidth / gridSize);
+            const gridZ = Math.ceil(outerHeight / gridSize);
+            
+            // 初始化空间网格（true表示空闲）
+            if (gridX*gridY*gridZ > 2000000) { showStatusMessage('混装尺寸过大，请使用装柜模式。', 'error'); return null; }
+            const spaceGrid = new Array(gridX);
+            for (let x = 0; x < gridX; x++) {
+                spaceGrid[x] = new Array(gridY);
+                for (let y = 0; y < gridY; y++) {
+                    spaceGrid[x][y] = new Array(gridZ).fill(true);
+                }
+            }
+            
+            // 放置结果
+            const placedBoxes = [];
+            let totalPlaced = 0;
+            let totalVolume = 0;
+            let totalWeightG = 0;
+            
+            // 尝试放置每种盒子
+            for (const box of mixedBoxes) {
+                const orientations = ALLOW_ROTATION ? 
+                    generateOrientations(box.length, box.width, box.height) :
+                    [{ l: box.length, w: box.width, h: box.height, name: "正常" }];
+                
+                let placedCount = 0;
+                const placements = [];
+                
+                // 尝试在网格中寻找可用位置
+                for (let x = 0; x < gridX && placedCount < box.count; x++) {
+                    for (let y = 0; y < gridY && placedCount < box.count; y++) {
+                        for (let z = 0; z < gridZ && placedCount < box.count; z++) {
+                            // 检查当前位置是否空闲
+                            if (!spaceGrid[x][y][z]) continue;
+                            
+                            // 尝试每种方向
+                            for (const orient of orientations) {
+                                const boxL = orient.l;
+                                const boxW = orient.w;
+                                const boxH = orient.h;
+                                
+                                // 检查边界
+                                const endX = x + Math.ceil(boxL / gridSize);
+                                const endY = y + Math.ceil(boxW / gridSize);
+                                const endZ = z + Math.ceil(boxH / gridSize);
+                                
+                                if (endX > gridX || endY > gridY || endZ > gridZ || x*gridSize+boxL>outerLength || y*gridSize+boxW>outerWidth || z*gridSize+boxH>outerHeight) continue;
+                                if (totalWeightG+box.weight+outerWeight > grossLimit()) continue;
+                                const previous = placedBoxes.flatMap(b=>b.placements).concat(placements);
+                                if(z>0 && !previous.some(p=>Math.abs(p.z+p.h-z*gridSize)<0.001 && p.x<=x*gridSize && p.y<=y*gridSize && p.x+p.l>=x*gridSize+boxL && p.y+p.w>=y*gridSize+boxW)) continue;
+                                
+                                // 检查空间是否可用
+                                let canPlace = true;
+                                for (let dx = x; dx < endX && canPlace; dx++) {
+                                    for (let dy = y; dy < endY && canPlace; dy++) {
+                                        for (let dz = z; dz < endZ && canPlace; dz++) {
+                                            if (!spaceGrid[dx][dy][dz]) {
+                                                canPlace = false;
+                                            }
+                                        }
+                                    }
+                                }
+                                
+                                if (canPlace) {
+                                    // 放置盒子
+                                    placements.push({
+                                        x: x * gridSize,
+                                        y: y * gridSize,
+                                        z: z * gridSize,
+                                        l: boxL,
+                                        w: boxW,
+                                        h: boxH,
+                                        orient: orient.name,
+                                        boxId: box.id
+                                    });
+                                    
+                                    // 标记空间为已占用
+                                    for (let dx = x; dx < endX; dx++) {
+                                        for (let dy = y; dy < endY; dy++) {
+                                            for (let dz = z; dz < endZ; dz++) {
+                                                spaceGrid[dx][dy][dz] = false;
+                                            }
+                                        }
+                                    }
+                                    
+                                    placedCount++;
+                                    totalVolume += boxL * boxW * boxH;
+                                    totalWeightG += box.weight;
+                                    
+                                    if (placedCount >= box.count) break;
+                                }
+                            }
+                            
+                            if (placedCount >= box.count) break;
+                        }
+                        if (placedCount >= box.count) break;
+                    }
+                    if (placedCount >= box.count) break;
+                }
+                
+                placedBoxes.push({
+                    ...box,
+                    placed: placedCount,
+                    placements: placements
+                });
+                
+                totalPlaced += placedCount;
+            }
+            
+            // 计算总体积和总重量
+            const outerVolume = outerLength * outerWidth * outerHeight;
+            const totalWeightGAll = totalWeightG + outerWeight;
+            const totalWeightKg = (totalWeightGAll / 1000).toFixed(2);
+            const boxesWeightKg = (totalWeightG / 1000).toFixed(2);
+            const outerWeightKg = (outerWeight / 1000).toFixed(2);
+            
+            // 检查是否能完全放置
+            let canFitAll = true;
+            let missingCount = 0;
+            
+            // 找出超出外箱的盒子类型和数量
+            const oversizeBoxes = [];
+            let solutionText = "";
+            
+            mixedBoxes.forEach(box => {
+                const placedInfo = placedBoxes.find(p => p.id === box.id);
+                if (placedInfo.placed < box.count) {
+                    canFitAll = false;
+                    const missing = box.count - placedInfo.placed;
+                    missingCount += missing;
+                    
+                    oversizeBoxes.push({
+                        name: box.name,
+                        count: box.count,
+                        placed: placedInfo.placed,
+                        missing: missing,
+                        dimensions: `${box.length}×${box.width}×${box.height}mm`
+                    });
+                }
+            });
+            
+            // 生成解决方案文本
+            if (oversizeBoxes.length > 0) {
+                solutionText = "超出外箱解决方案：\n";
+                oversizeBoxes.forEach(box => {
+                    solutionText += `• ${box.name}（${box.dimensions}）：需要拿出 ${box.missing} 个（${box.placed}/${box.count}）\n`;
+                });
+                solutionText += `总计需要拿出 ${missingCount} 个盒子。`;
+                
+                showStatusMessage(solutionText, "warning");
+            } else {
+                hideStatusMessage();
+            }
+            
+            const spaceEfficiency = totalPlaced > 0 ? ((totalVolume / outerVolume) * 100).toFixed(1) : "0";
+            
+            const result = {
+                success: canFitAll,
+                placedBoxes: placedBoxes,
+                outerDimensions: { length: outerLength, width: outerWidth, height: outerHeight },
+                totalCount: totalPlaced,
+                volumeUsage: spaceEfficiency,
+                totalWeight: totalWeightKg,
+                boxesWeight: boxesWeightKg,
+                outerWeight: outerWeightKg,
+                mixedBoxes: mixedBoxes,
+                outerVolume: outerVolume,
+                totalInnerVolume: totalVolume,
+                placements: placedBoxes.flatMap(b => b.placements),
+                oversizeBoxes: oversizeBoxes,
+                solutionText: solutionText
+            };
+            
+            // 保存计算结果到全局变量
+            lastMixedPackingResult = result;
+            
+            return result;
+        }
+        
+        // 显示状态消息
+        function showStatusMessage(message, type) {
+            const statusEl = document.getElementById('status-message');
+            const messageText = document.getElementById('message-text');
+            
+            messageText.textContent = message;
+            
+            if (type === 'error') {
+                statusEl.style.backgroundColor = 'rgba(239, 68, 68, 0.2)';
+                statusEl.style.borderColor = 'rgba(239, 68, 68, 0.5)';
+                statusEl.style.color = '#fecaca';
+            } else {
+                statusEl.style.backgroundColor = 'rgba(245, 158, 11, 0.2)';
+                statusEl.style.borderColor = 'rgba(245, 158, 11, 0.5)';
+                statusEl.style.color = '#fef3c7';
+            }
+            
+            statusEl.style.display = 'block';
+        }
+        
+        // 隐藏状态消息
+        function hideStatusMessage() {
+            document.getElementById('status-message').style.display = 'none';
+        }
+        
+        // 更新结果显示
+        function updateResults(result) {
+            if (!result) return;
+            
+            // 更新体积显示
+            document.getElementById('inner-volume').textContent = 
+                result.totalInnerVolume.toLocaleString() + ' mm³';
+            document.getElementById('outer-volume').textContent = 
+                result.outerVolume.toLocaleString() + ' mm³';
+            document.getElementById('boxes-weight').textContent = 
+                result.boxesWeight + ' kg';
+            document.getElementById('outer-box-weight').textContent = 
+                result.outerWeight + ' kg';
+            
+            // 计算并显示剩余空间
+            const remainingSpace = calculateRemainingSpace(result);
+            document.getElementById('remaining-space').textContent = 
+                `长:${remainingSpace.length.toFixed(1)}cm 宽:${remainingSpace.width.toFixed(1)}cm 高:${remainingSpace.height.toFixed(1)}cm`;
+            
+            if (currentMode === 'single') {
+                // 单尺寸模式
+                document.getElementById('total-count').textContent = result.innerCount;
+                document.getElementById('space-efficiency').textContent = result.volumeUsage + '%';
+                document.getElementById('total-weight').textContent = result.totalWeight + ' kg';
+                
+                // 更新排列方式文本
+                document.getElementById('single-arrangement-text').textContent = 
+                    result.solution ? result.solution.orientation : '智能排列';
+                
+                // 隐藏混装详情
+                document.getElementById('mixed-details').style.display = 'none';
+                
+                // 更新3D视图信息显示
+                document.getElementById('info-total-count').textContent = result.innerCount + ' 个';
+                document.getElementById('info-arrangement').textContent = 
+                    result.solution ? `${result.solution.orientation} 排列` : '智能排列';
+                document.getElementById('info-total-weight').textContent = result.totalWeight + ' kg';
+                
+                // 如果有超出外箱的盒子，显示解决方案
+                if (result.oversizeBoxes && result.oversizeBoxes.length > 0) {
+                    showSolutionSection(result.oversizeBoxes);
+                } else {
+                    hideSolutionSection();
+                }
+                
+            } else {
+                // 混装模式
+                document.getElementById('total-count').textContent = result.totalCount;
+                document.getElementById('space-efficiency').textContent = result.volumeUsage + '%';
+                document.getElementById('total-weight').textContent = result.totalWeight + ' kg';
+                
+                // 显示混装详情
+                const detailsContainer = document.getElementById('mixed-details');
+                detailsContainer.style.display = 'block';
+                
+                let detailsHtml = '';
+                result.placedBoxes.forEach(box => {
+                    const percentage = ((box.placed * box.volume) / result.outerVolume * 100).toFixed(1);
+                    const statusClass = box.placed < box.count ? 'result-bad' : 'result-good';
+                    const visibilityIcon = box.visible ? 'fa-eye' : 'fa-eye-slash';
+                    const visibilityClass = box.visible ? '' : 'legend-hidden';
+                    detailsHtml += `
+                        <div class="box-detail-item ${visibilityClass}" data-box-id="${box.id}">
+                            <span class="box-detail-name">
+                                <i class="fas ${visibilityIcon}"></i> ${box.name}: ${box.length}×${box.width}×${box.height}mm
+                            </span>
+                            <span class="box-detail-count ${statusClass}">${box.placed}/${box.count}个 (${percentage}%)</span>
+                        </div>
+                    `;
+                });
+                
+                document.querySelector('.box-details').innerHTML = detailsHtml;
+                
+                // 更新3D视图信息显示
+                document.getElementById('info-total-count').textContent = result.totalCount + ' 个';
+                document.getElementById('info-arrangement').textContent = '智能混装排列';
+                document.getElementById('info-total-weight').textContent = result.totalWeight + ' kg';
+                
+                // 更新颜色图例
+                updateColorLegend(result.mixedBoxes);
+                
+                // 如果有超出外箱的盒子，显示解决方案
+                if (result.oversizeBoxes && result.oversizeBoxes.length > 0) {
+                    showSolutionSection(result.oversizeBoxes);
+                } else {
+                    hideSolutionSection();
+                }
+                
+                // 保存计算结果
+                lastMixedPackingResult = result;
+            }
+            
+            // 更新效率表和3D视图的剩余空间信息
+            document.getElementById('efficiency-value').textContent = result.volumeUsage + '%';
+            document.getElementById('meter-fill').style.width = result.volumeUsage + '%';
+            document.getElementById('meter-value').textContent = result.volumeUsage + '%';
+            document.getElementById('info-remaining-space').textContent = 
+                `长:${remainingSpace.length.toFixed(1)}cm 宽:${remainingSpace.width.toFixed(1)}cm 高:${remainingSpace.height.toFixed(1)}cm`;
+            
+            return result;
+        }
+        
+        // 显示解决方案区域
+        function showSolutionSection(oversizeBoxes) {
+            const solutionSection = document.getElementById('solution-section');
+            const solutionContent = document.getElementById('solution-content');
+            
+            let solutionHtml = '';
+            let totalMissing = 0;
+            
+            oversizeBoxes.forEach(box => {
+                totalMissing += box.missing;
+                solutionHtml += `
+                    <div class="solution-item">
+                        <div class="solution-title">${box.name}（${box.dimensions}）</div>
+                        <div class="solution-detail">需要拿出 <span class="solution-count">${box.missing}</span> 个</div>
+                        <div class="solution-detail">可放置 ${box.placed} 个，超出 ${box.missing} 个</div>
+                    </div>
+                `;
+            });
+            
+            solutionHtml = `
+                <div class="solution-item">
+                    <div class="solution-title">超出外箱的盒子</div>
+                    <div class="solution-detail">总计需要拿出 <span class="solution-count">${totalMissing}</span> 个盒子</div>
+                </div>
+                ${solutionHtml}
+            `;
+            
+            solutionContent.innerHTML = solutionHtml;
+            solutionSection.style.display = 'block';
+            
+            // 更新自动调整按钮事件
+            const autoAdjustBtn = document.getElementById('auto-adjust-btn');
+            autoAdjustBtn.onclick = function() {
+                autoAdjustBoxCounts(oversizeBoxes);
+            };
+        }
+        
+        // 隐藏解决方案区域
+        function hideSolutionSection() {
+            document.getElementById('solution-section').style.display = 'none';
+        }
+        
+        // 自动调整数量
+        function autoAdjustBoxCounts(oversizeBoxes) {
+            if (currentMode === 'single') {
+                // 单尺寸模式：将数量调整为最大可放置数量
+                const countInput = document.getElementById('inner-count');
+                const result = calculateSinglePacking();
+                
+                if (result && result.innerCount < parseInt(countInput.value)) {
+                    countInput.value = result.innerCount;
+                    showStatusMessage(`已自动将数量调整为 ${result.innerCount} 个以适合外箱`, "info");
+                    calculateAndUpdate();
+                }
+            } else {
+                // 混装模式：调整每个超出数量的盒子类型
+                const boxItems = document.querySelectorAll('#mixed-boxes-container .box-item');
+                let adjustedCount = 0;
+                
+                oversizeBoxes.forEach(boxInfo => {
+                    boxItems.forEach(item => {
+                        const titleInput = item.querySelector('.box-title-input');
+                        if (titleInput && titleInput.value === boxInfo.name) {
+                            const countInput = item.querySelector('.mixed-count');
+                            // 调整为实际可放置的数量
+                            countInput.value = boxInfo.placed;
+                            adjustedCount++;
+                            
+                            // 高亮显示已调整的输入框
+                            countInput.style.backgroundColor = 'rgba(245, 158, 11, 0.2)';
+                            countInput.style.borderColor = '#f59e0b';
+                            setTimeout(() => {
+                                countInput.style.backgroundColor = '';
+                                countInput.style.borderColor = '';
+                            }, 2000);
+                        }
+                    });
+                });
+                
+                if (adjustedCount > 0) {
+                    showStatusMessage(`已自动调整 ${adjustedCount} 种盒子的数量到可放置的最大值`, "info");
+                    calculateAndUpdate();
+                }
+            }
+            
+            // 隐藏解决方案区域
+            hideSolutionSection();
+        }
+        
+        // 更新颜色图例
+        function updateColorLegend(mixedBoxes) {
+            const legendContainer = document.getElementById('color-legend');
+            legendContainer.innerHTML = '';
+            
+            if (!mixedBoxes || mixedBoxes.length === 0) return;
+            
+            mixedBoxes.forEach(box => {
+                const legendItem = document.createElement('div');
+                legendItem.className = `legend-item ${box.visible ? '' : 'legend-hidden'}`;
+                legendItem.dataset.boxId = box.id;
+                
+                const color = '#' + box.color.toString(16).padStart(6, '0');
+                const visibilityIcon = box.visible ? 'fa-eye' : 'fa-eye-slash';
+                
+                legendItem.innerHTML = `
+                    <div class="legend-color" style="background-color: ${color};"></div>
+                    <span><i class="fas ${visibilityIcon}"></i> ${box.name}</span>
+                `;
+                
+                // 添加点击事件，点击图例可以切换对应盒子类型的显示状态
+                legendItem.addEventListener('click', function() {
+                    const boxId = parseInt(this.dataset.boxId);
+                    toggleBoxVisibility(boxId, true);
+                });
+                
+                legendContainer.appendChild(legendItem);
+            });
+        }
+        
+        // 更新3D视图
+        function update3DView(result) {
+            requestRender();
+            if (!renderer || !scene) return;
+            clear3DScene();
+            
+            const outerLength = result.outerDimensions.length;
+            const outerWidth = result.outerDimensions.width;
+            const outerHeight = result.outerDimensions.height;
+            
+            // 计算缩放因子
+            const scale = 0.01; // 将毫米转换为米
+            
+            // 创建外箱
+            const outerGeometry = new THREE.BoxGeometry(
+                outerLength * scale, 
+                outerWidth * scale, 
+                outerHeight * scale
+            );
+            
+            const outerMaterial = new THREE.MeshPhongMaterial({ 
+                color: 0x3b82f6, 
+                transparent: true, 
+                opacity: 0.15,
+                side: THREE.DoubleSide,
+                depthWrite: true,
+                depthTest: true,
+                wireframe: isWireframe
+            });
+            
+            outerBox = new THREE.Mesh(outerGeometry, outerMaterial);
+            outerBox.position.set(0, 0, outerHeight * scale / 2);
+            outerBox.castShadow = true;
+            outerBox.receiveShadow = true;
+            scene.add(outerBox);
+            
+            // 根据模式创建内盒
+            if (currentMode === 'single') {
+                createSingleBoxes3D(result, scale);
+            } else {
+                createMixedBoxes3D(result, scale);
+            }
+            
+            // 调整相机
+            const maxDimension = Math.max(outerLength, outerWidth, outerHeight) * scale;
+            const cameraDistance = maxDimension * 2.5;
+            
+            camera.position.set(cameraDistance, cameraDistance * 0.8, cameraDistance);
+            camera.lookAt(0, 0, outerHeight * scale / 2);
+            controls.target.set(0, 0, outerHeight * scale / 2);
+            
+            controls.update();
+        }
+        
+        // 创建单尺寸内盒3D视图 - 优化版
+        function createSingleBoxes3D(result, scale) {
+            const outerLength = result.outerDimensions.length;
+            const outerWidth = result.outerDimensions.width;
+            const outerHeight = result.outerDimensions.height;
+            
+            if (!result.solution) return;
+            
+            const boxL = result.solution.boxL;
+            const boxW = result.solution.boxW;
+            const boxH = result.solution.boxH;
+            
+            // 创建内盒几何体
+            const boxGeometry = new THREE.BoxGeometry(
+                boxL * scale,
+                boxW * scale,
+                boxH * scale
+            );
+            
+            const color = boxColors[0];
+            
+            // 计算起始位置
+            const startX = -outerLength * scale / 2 + boxL * scale / 2;
+            const startY = -outerWidth * scale / 2 + boxW * scale / 2;
+            const startZ = boxH * scale / 2;
+            
+            const gapM = GAP_MM * 0.001;
+            
+            let createdCount = 0;
+            
+            // 简单排列模式（单层）
+            if (result.arrangements.length === 1) {
+                const arr = result.arrangements[0];
+                
+                for (let z = 0; z < arr.z && createdCount < result.innerCount; z++) {
+                    for (let y = 0; y < arr.y && createdCount < result.innerCount; y++) {
+                        for (let x = 0; x < arr.x && createdCount < result.innerCount; x++) {
+                            const posX = startX + x * (boxL * scale + gapM);
+                            const posY = startY + y * (boxW * scale + gapM);
+                            const posZ = startZ + z * (boxH * scale + gapM);
+                            
+                            const boxMaterial = new THREE.MeshPhongMaterial({ 
+                                color: color,
+                                shininess: 50,
+                                wireframe: isWireframe
+                            });
+                            
+                            const innerBox = new THREE.Mesh(boxGeometry, boxMaterial);
+                            innerBox.position.set(posX, posY, posZ);
+                            innerBox.castShadow = true;
+                            innerBox.receiveShadow = true;
+                            
+                            if (showBoxes) {
+                                scene.add(innerBox);
+                            }
+                            
+                            innerBoxes.push(innerBox);
+                            createdCount++;
+                        }
+                    }
+                }
+            } else {
+                // 混合排列模式
+                result.arrangements.forEach(arrangement => {
+                    const boxL = arrangement.type === 1 ? 
+                        result.innerDimensions.length : 
+                        (arrangement.orient ? arrangement.orient.l : result.innerDimensions.length);
+                    const boxW = arrangement.type === 1 ? 
+                        result.innerDimensions.width : 
+                        (arrangement.orient ? arrangement.orient.w : result.innerDimensions.width);
+                    const boxH = arrangement.type === 1 ? 
+                        result.innerDimensions.height : 
+                        (arrangement.orient ? arrangement.orient.h : result.innerDimensions.height);
+                    
+                    const subGeometry = new THREE.BoxGeometry(
+                        boxL * scale,
+                        boxW * scale,
+                        boxH * scale
+                    );
+                    
+                    const offsetZ = arrangement.offsetZ || 0;
+                    
+                    for (let z = 0; z < arrangement.z && createdCount < result.innerCount; z++) {
+                        for (let y = 0; y < arrangement.y && createdCount < result.innerCount; y++) {
+                            for (let x = 0; x < arrangement.x && createdCount < result.innerCount; x++) {
+                                const posX = startX + x * (boxL * scale + gapM);
+                                const posY = startY + y * (boxW * scale + gapM);
+                                const posZ = startZ + (z + offsetZ) * (boxH * scale + gapM);
+                                
+                                const boxMaterial = new THREE.MeshPhongMaterial({ 
+                                    color: color,
+                                    shininess: 50,
+                                    wireframe: isWireframe
+                                });
+                                
+                                const innerBox = new THREE.Mesh(subGeometry, boxMaterial);
+                                innerBox.position.set(posX, posY, posZ);
+                                innerBox.castShadow = true;
+                                innerBox.receiveShadow = true;
+                                
+                                if (showBoxes) {
+                                    scene.add(innerBox);
+                                }
+                                
+                                innerBoxes.push(innerBox);
+                                createdCount++;
+                            }
+                        }
+                    }
+                });
+            }
+            
+            console.log(`单尺寸模式: 创建 ${createdCount} 个盒子`);
+        }
+        
+        // 创建混装内盒3D视图 - 支持隐藏/显示功能
+        function createMixedBoxes3D(result, scale) {
+            const gapM = GAP_MM * 0.001;
+            let createdCount = 0;
+            
+            // 如果有预计算的放置位置，使用它们
+            if (result.placements && result.placements.length > 0) {
+                const boxCache = {};
+                
+                result.placements.forEach(placement => {
+                    // 检查该盒子类型是否可见
+                    const boxInfo = result.mixedBoxes.find(b => b.id === placement.boxId);
+                    if (!boxInfo || !boxInfo.visible) return;
+                    
+                    const boxKey = `${placement.l},${placement.w},${placement.h}`;
+                    
+                    if (!boxCache[boxKey]) {
+                        boxCache[boxKey] = new THREE.BoxGeometry(
+                            placement.l * scale,
+                            placement.w * scale,
+                            placement.h * scale
+                        );
+                    }
+                    
+                    const boxMaterial = new THREE.MeshPhongMaterial({ 
+                        color: boxInfo.color,
+                        shininess: 50,
+                        wireframe: isWireframe
+                    });
+                    
+                    // 计算位置（从外箱左下角开始）
+                    const outerLength = result.outerDimensions.length;
+                    const outerWidth = result.outerDimensions.width;
+                    const outerHeight = result.outerDimensions.height;
+                    
+                    const posX = -outerLength * scale / 2 + placement.l * scale / 2 + placement.x * scale;
+                    const posY = -outerWidth * scale / 2 + placement.w * scale / 2 + placement.y * scale;
+                    const posZ = placement.h * scale / 2 + placement.z * scale;
+                    
+                    const innerBox = new THREE.Mesh(boxCache[boxKey], boxMaterial);
+                    innerBox.position.set(posX, posY, posZ);
+                    innerBox.castShadow = true;
+                    innerBox.receiveShadow = true;
+                    
+                    if (showBoxes) {
+                        scene.add(innerBox);
+                    }
+                    
+                    innerBoxes.push(innerBox);
+                    createdCount++;
+                });
+            } else {
+                // 如果没有预计算位置，使用简单堆叠
+                result.placedBoxes.forEach((boxInfo, boxIndex) => {
+                    // 检查该盒子类型是否可见
+                    if (!boxInfo.visible) return;
+                    
+                    const boxGeometry = new THREE.BoxGeometry(
+                        boxInfo.length * scale,
+                        boxInfo.width * scale,
+                        boxInfo.height * scale
+                    );
+                    
+                    // 确保每个盒子类型使用正确的颜色
+                    const boxColor = boxInfo.color || boxColors[boxIndex % boxColors.length];
+                    
+                    const boxMaterial = new THREE.MeshPhongMaterial({ 
+                        color: boxColor,
+                        shininess: 50,
+                        wireframe: isWireframe
+                    });
+                    
+                    // 简单堆叠
+                    for (let i = 0; i < boxInfo.placed && i < 100; i++) { // 限制显示数量
+                        // 简单的位置计算
+                        const row = Math.floor(i / 5);
+                        const col = i % 5;
+                        
+                        const posX = (col - 2) * (boxInfo.length * scale + gapM);
+                        const posY = (row - 2) * (boxInfo.width * scale + gapM);
+                        const posZ = boxInfo.height * scale / 2;
+                        
+                        const innerBox = new THREE.Mesh(boxGeometry, boxMaterial);
+                        innerBox.position.set(posX, posY, posZ);
+                        innerBox.castShadow = true;
+                        innerBox.receiveShadow = true;
+                        
+                        if (showBoxes) {
+                            scene.add(innerBox);
+                        }
+                        
+                        innerBoxes.push(innerBox);
+                        createdCount++;
+                    }
+                });
+            }
+            
+            console.log(`混装模式: 创建 ${createdCount} 个盒子, 盒子类型数量: ${result.mixedBoxes.length}`);
+        }
+        
+        // 添加混装内盒
+        function addMixedBox() {
+            const container = document.getElementById('mixed-boxes-container');
+            const newBox = document.createElement('div');
+            newBox.className = 'box-item';
+            newBox.dataset.id = mixedBoxId;
+            newBox.dataset.visible = 'true'; // 默认可见
+            
+            // 为新的盒子类型选择合适的颜色
+            const colorIndex = (mixedBoxId - 1) % boxColors.length;
+            const colorHex = '#' + boxColors[colorIndex].toString(16).padStart(6, '0');
+            const colorName = getColorName(colorIndex);
+            
+            newBox.innerHTML = `
+                <div class="box-header">
+                    <div class="box-title">
+                        <input type="text" class="box-title-input" value="${colorName}盒子" style="background: transparent; border: 1px solid #475569; border-radius: 4px; padding: 5px 10px; color: ${colorHex}; font-weight: 600; min-width: 150px;">
+                    </div>
+                    <div class="box-actions">
+                        <button class="toggle-visibility-btn" data-id="${mixedBoxId}" title="隐藏/显示此类型盒子">
+                            <i class="fas fa-eye"></i>
+                        </button>
+                        <button class="remove-box" onclick="removeMixedBox(this)" title="删除此类型盒子">
+                            <i class="fas fa-times"></i>
+                        </button>
+                    </div>
+                </div>
+                <div class="box-inputs">
+                    <div class="box-input">
+                        <label>长度 (mm)</label>
+                        <input type="number" class="mixed-length" value="100" min="1">
+                    </div>
+                    <div class="box-input">
+                        <label>宽度 (mm)</label>
+                        <input type="number" class="mixed-width" value="80" min="1">
+                    </div>
+                    <div class="box-input">
+                        <label>高度 (mm)</label>
+                        <input type="number" class="mixed-height" value="60" min="1">
+                    </div>
+                    <div class="box-input">
+                        <label>数量 (个)</label>
+                        <input type="number" class="mixed-count" value="6" min="1">
+                    </div>
+                    <div class="box-input">
+                        <label>单重 (g)</label>
+                        <input type="number" class="mixed-weight" value="120" min="1">
+                    </div>
+                </div>
+            `;
+            
+            container.appendChild(newBox);
+            
+            // 为新增的盒子类型添加可见性切换事件
+            const toggleBtn = newBox.querySelector('.toggle-visibility-btn');
+            toggleBtn.addEventListener('click', function() {
+                const boxId = parseInt(this.dataset.id);
+                toggleBoxVisibility(boxId, false);
+            });
+            
+            mixedBoxId++;
+        }
+        
+        // 切换盒子类型的可见性
+        function toggleBoxVisibility(boxId, fromLegend = false) {
+            requestRender();
+            // 更新盒子项的data-visible属性
+            const boxItem = document.querySelector(`.box-item[data-id="${boxId}"]`);
+            if (!boxItem) return;
+            
+            const isVisible = boxItem.dataset.visible === 'true';
+            const newVisibility = !isVisible;
+            boxItem.dataset.visible = newVisibility.toString();
+            
+            // 更新切换按钮的图标
+            const toggleBtn = boxItem.querySelector('.toggle-visibility-btn');
+            if (newVisibility) {
+                toggleBtn.innerHTML = '<i class="fas fa-eye"></i>';
+                toggleBtn.classList.remove('hidden');
+            } else {
+                toggleBtn.innerHTML = '<i class="fas fa-eye-slash"></i>';
+                toggleBtn.classList.add('hidden');
+            }
+            
+            // 更新结果列表中的对应项
+            const detailItem = document.querySelector(`.box-detail-item[data-box-id="${boxId}"]`);
+            if (detailItem) {
+                const icon = detailItem.querySelector('i');
+                if (newVisibility) {
+                    detailItem.classList.remove('legend-hidden');
+                    if (icon) icon.className = 'fas fa-eye';
+                } else {
+                    detailItem.classList.add('legend-hidden');
+                    if (icon) icon.className = 'fas fa-eye-slash';
+                }
+            }
+            
+            // 更新图例
+            const legendItem = document.querySelector(`.legend-item[data-box-id="${boxId}"]`);
+            if (legendItem) {
+                const icon = legendItem.querySelector('i');
+                if (newVisibility) {
+                    legendItem.classList.remove('legend-hidden');
+                    if (icon) icon.className = 'fas fa-eye';
+                } else {
+                    legendItem.classList.add('legend-hidden');
+                    if (icon) icon.className = 'fas fa-eye-slash';
+                }
+            }
+            
+            // 立即更新3D视图（如果已经有计算结果）
+            if (currentMode === 'mixed' && lastMixedPackingResult) {
+                // 更新lastMixedPackingResult中对应盒子的可见性
+                const boxInfo = lastMixedPackingResult.mixedBoxes.find(b => b.id === boxId);
+                if (boxInfo) {
+                    boxInfo.visible = newVisibility;
+                }
+                
+                // 立即更新3D视图
+                update3DView(lastMixedPackingResult);
+            } else if (!fromLegend) {
+                // 如果不是从图例点击的，重新计算（例如刚添加盒子后）
+                calculateAndUpdate();
+            }
+        }
+        
+        // 获取颜色名称
+        function getColorName(index) {
+            const colorNames = [
+                "黄色", "蓝色", "红色", "紫色", "绿色",
+                "粉色", "青色", "黄绿色", "橙色", "靛蓝色",
+                "亮红色", "青绿色", "亮黄色", "深蓝色", "亮绿色",
+                "橙色2", "紫色2", "亮蓝色", "橙红色", "紫罗兰"
+            ];
+            return colorNames[index % colorNames.length];
+        }
+        
+        // 移除混装内盒
+        function removeMixedBox(button) {
+            const boxItem = button.closest('.box-item');
+            const container = document.getElementById('mixed-boxes-container');
+            
+            if (container.children.length > 1) {
+                boxItem.remove();
+                
+                // 重新编号
+                const boxItems = container.querySelectorAll('.box-item');
+                boxItems.forEach((item, index) => {
+                    item.dataset.id = index + 1;
+                });
+                
+                // 触发重新计算
+                calculateAndUpdate();
+            }
+        }
+        
+        // 切换模式
+        function switchMode(mode) {
+            currentMode = mode;
+            
+            // 更新标签状态
+            document.getElementById('tab-single').classList.toggle('active', mode === 'single');
+            document.getElementById('tab-mixed').classList.toggle('active', mode === 'mixed');
+            
+            // 显示/隐藏对应部分
+            document.getElementById('single-box-section').style.display = mode === 'single' ? 'block' : 'none';
+            document.getElementById('mixed-box-section').style.display = mode === 'mixed' ? 'block' : 'none';
+            
+            // 隐藏解决方案区域
+            hideSolutionSection();
+            
+            // 隐藏状态消息
+            hideStatusMessage();
+            
+            // 重新计算
+            calculateAndUpdate();
+        }
+        
+        // 计算并更新所有内容
+        function calculateAndUpdate() {
+ const ids=['outer-length','outer-width','outer-height','outer-weight','box-weight'];
+ if(ids.some(id=>!Number.isFinite(Number(document.getElementById(id).value))||Number(document.getElementById(id).value)<0)||['outer-length','outer-width','outer-height'].some(id=>Number(document.getElementById(id).value)<=0)){showStatusMessage('请填写有效的正数尺寸与非负重量','error');return;}
+ if(currentMode==='single' && (['inner-length','inner-width','inner-height'].some(id=>Number(document.getElementById(id).value)<=0)||!Number.isInteger(Number(document.getElementById('inner-count').value))||Number(document.getElementById('inner-count').value)<1||Number(document.getElementById('inner-count').value)>5000)){showStatusMessage('请填写正数内盒尺寸，数量为1到5000的整数','error');return;}
+            // 更新配置
+            GAP_MM = parseFloat(document.getElementById('gap-slider').value);
+            ALLOW_ROTATION = document.getElementById('allow-rotation').checked;
+            SMART_PACKING = document.getElementById('smart-packing').checked;
+            
+            // 更新间隙显示
+            document.getElementById('gap-value').textContent = GAP_MM;
+            
+            let result;
+            
+            if (currentMode === 'single') {
+                result = calculateSinglePacking();
+            } else {
+                result = calculateMixedPacking();
+            }
+            
+            if (result) {
+                updateResults(result);
+                update3DView(result);
+            }
+        }
+        
+        // 重置为默认值
+        function resetToDefault() {
+            if (currentMode === 'single') {
+                document.getElementById('outer-length').value = 565;
+                document.getElementById('outer-width').value = 330;
+                document.getElementById('outer-height').value = 520;
+                
+                document.getElementById('inner-length').value = 250;
+                document.getElementById('inner-width').value = 250;
+                document.getElementById('inner-height').value = 50;
+                document.getElementById('inner-count').value = 24;
+                
+                document.getElementById('box-weight').value = 200;
+                document.getElementById('outer-weight').value = 500;
+            } else {
+                // 重置混装模式为默认值
+                const container = document.getElementById('mixed-boxes-container');
+                container.innerHTML = '';
+                
+                // 添加两个默认盒子
+                mixedBoxId = 1;
+                addMixedBox();
+                mixedBoxId = 2;
+                addMixedBox();
+                
+                // 重置重量
+                document.getElementById('box-weight').value = 200;
+                document.getElementById('outer-weight').value = 500;
+            }
+            
+            // 重置优化选项
+            document.getElementById('gap-slider').value = 2;
+            document.getElementById('gap-value').textContent = 2;
+            document.getElementById('allow-rotation').checked = true;
+            document.getElementById('smart-packing').checked = true;
+            
+            GAP_MM = 2;
+            ALLOW_ROTATION = true;
+            SMART_PACKING = true;
+            
+            calculateAndUpdate();
+        }
+        
+        // 重置视图
+        function resetView() {
+            requestRender();
+            if (!outerBox) return;
+            
+            const outerHeight = parseFloat(document.getElementById('outer-height').value) * 0.01;
+            const maxDimension = Math.max(
+                parseFloat(document.getElementById('outer-length').value),
+                parseFloat(document.getElementById('outer-width').value),
+                parseFloat(document.getElementById('outer-height').value)
+            ) * 0.01;
+            
+            const cameraDistance = maxDimension * 2.5;
+            
+            camera.position.set(cameraDistance, cameraDistance * 0.8, cameraDistance);
+            camera.lookAt(0, 0, outerHeight / 2);
+            controls.target.set(0, 0, outerHeight / 2);
+            controls.update();
+        }
+        
+        // 切换网格模式
+        function toggleWireframe() {
+            requestRender();
+            isWireframe = !isWireframe;
+            
+            if (outerBox) {
+                outerBox.material.wireframe = isWireframe;
+            }
+            
+            innerBoxes.forEach(box => {
+                box.material.wireframe = isWireframe;
+            });
+            
+            const btn = document.getElementById('toggle-wireframe');
+            btn.innerHTML = isWireframe ? 
+                '<i class="fas fa-cube"></i> 实体模式' : 
+                '<i class="fas fa-th"></i> 网格模式';
+        }
+        
+        // 切换盒子显示
+        function toggleBoxes() {
+            requestRender();
+            showBoxes = !showBoxes;
+            
+            innerBoxes.forEach(box => {
+                if (showBoxes) {
+                    if (!box.parent) scene.add(box);
+                } else {
+                    if (box.parent) scene.remove(box);
+                }
+            });
+            
+            const btn = document.getElementById('toggle-boxes');
+            btn.innerHTML = showBoxes ? 
+                '<i class="fas fa-eye-slash"></i> 隐藏所有盒子' : 
+                '<i class="fas fa-eye"></i> 显示所有盒子';
+        }
+        
+        // 切换外箱显示
+        function toggleOuter() {
+            requestRender();
+            showOuter = !showOuter;
+            
+            if (outerBox) {
+                outerBox.visible = showOuter;
+            }
+            
+            const btn = document.getElementById('toggle-outer');
+            btn.innerHTML = showOuter ? 
+                '<i class="fas fa-eye-slash"></i> 隐藏外箱' : 
+                '<i class="fas fa-box"></i> 显示外箱';
+        }
+        
+        // 显示所有盒子
+        function showAllBoxes() {
+            requestRender();
+            // 将所有盒子类型设置为可见
+            const boxItems = document.querySelectorAll('#mixed-boxes-container .box-item');
+            boxItems.forEach(item => {
+                item.dataset.visible = 'true';
+                const toggleBtn = item.querySelector('.toggle-visibility-btn');
+                toggleBtn.innerHTML = '<i class="fas fa-eye"></i>';
+                toggleBtn.classList.remove('hidden');
+            });
+            
+            // 更新图例
+            const legendItems = document.querySelectorAll('.legend-item');
+            legendItems.forEach(item => {
+                item.classList.remove('legend-hidden');
+                const icon = item.querySelector('i');
+                icon.className = 'fas fa-eye';
+            });
+            
+            // 更新结果列表
+            const detailItems = document.querySelectorAll('.box-detail-item');
+            detailItems.forEach(item => {
+                item.classList.remove('legend-hidden');
+                const icon = item.querySelector('i');
+                if (icon) icon.className = 'fas fa-eye';
+            });
+            
+            // 立即更新3D视图（如果已经有计算结果）
+            if (currentMode === 'mixed' && lastMixedPackingResult) {
+                // 更新lastMixedPackingResult中所有盒子的可见性
+                lastMixedPackingResult.mixedBoxes.forEach(box => {
+                    box.visible = true;
+                });
+                
+                // 立即更新3D视图
+                update3DView(lastMixedPackingResult);
+            } else {
+                // 重新计算
+                calculateAndUpdate();
+            }
+        }
+        
+        // 防抖函数
+        let updateTimer = null;
+        function debounce(func, wait) {
+            if (updateTimer) clearTimeout(updateTimer);
+            updateTimer = setTimeout(func, wait);
+        }
+        
+        // 初始化
+        document.addEventListener('DOMContentLoaded', function() {
+            // 初始化3D场景
+            try { init3DScene(); } catch (error) { document.getElementById("loading").textContent = "3D预览加载失败，仍可计算数量，请刷新后重试预览。"; }
+            
+            // 初始化优化选项显示
+            document.getElementById('gap-value').textContent = GAP_MM;
+            
+            // 初始计算
+            setTimeout(() => {
+                calculateAndUpdate();
+            }, 500);
+            
+            // 事件监听器
+            document.getElementById('calculate').addEventListener('click', calculateAndUpdate);
+            document.getElementById('reset-values').addEventListener('click', resetToDefault);
+            document.getElementById('reset-view').addEventListener('click', resetView);
+            document.getElementById('toggle-wireframe').addEventListener('click', toggleWireframe);
+            document.getElementById('toggle-boxes').addEventListener('click', toggleBoxes);
+            document.getElementById('toggle-outer').addEventListener('click', toggleOuter);
+            document.getElementById('show-all-boxes').addEventListener('click', showAllBoxes);
+            document.getElementById('add-mixed-box').addEventListener('click', addMixedBox);
+            
+            // 为现有的盒子类型添加可见性切换事件
+            document.querySelectorAll('.toggle-visibility-btn').forEach(btn => {
+                btn.addEventListener('click', function() {
+                    const boxId = parseInt(this.dataset.id);
+                    toggleBoxVisibility(boxId, false);
+                });
+            });
+            
+            // 优化选项事件
+            document.getElementById('gap-slider').addEventListener('input', function() {
+                document.getElementById('gap-value').textContent = this.value;
+                debounce(() => calculateAndUpdate(), 300);
+            });
+            
+            document.getElementById('allow-rotation').addEventListener('change', function() {
+                debounce(() => calculateAndUpdate(), 300);
+            });
+            
+            document.getElementById('smart-packing').addEventListener('change', function() {
+                debounce(() => calculateAndUpdate(), 300);
+            });
+            
+            // 模式切换
+            document.getElementById('tab-single').addEventListener('click', () => switchMode('single'));
+            document.getElementById('tab-mixed').addEventListener('click', () => switchMode('mixed'));
+            
+            // 输入框事件 - 实时更新
+            const dimensionInputs = ['outer-length', 'outer-width', 'outer-height', 
+                                    'inner-length', 'inner-width', 'inner-height', 'inner-count',
+                                    'box-weight', 'outer-weight', 'gross-limit'];
+            
+            dimensionInputs.forEach(id => {
+                document.getElementById(id).addEventListener('input', function() {
+                    debounce(() => calculateAndUpdate(), 300);
+                });
+            });
+            
+            // 混装内盒输入变化
+            document.addEventListener('input', function(e) {
+                if (currentMode === 'mixed' && 
+                    (e.target.classList.contains('mixed-length') ||
+                     e.target.classList.contains('mixed-width') ||
+                     e.target.classList.contains('mixed-height') ||
+                     e.target.classList.contains('mixed-count') ||
+                     e.target.classList.contains('mixed-weight') ||
+                     e.target.classList.contains('box-title-input'))) {
+                    debounce(() => calculateAndUpdate(), 500);
+                }
+            });
+            
+            // 为所有输入框添加回车键计算功能
+            const inputs = document.querySelectorAll('input[type="number"], input[type="text"]');
+            inputs.forEach(input => {
+                input.addEventListener('keyup', function(event) {
+                    if (event.key === 'Enter') {
+                        calculateAndUpdate();
+                    }
+                });
+            });
+        });
+    </script>
+</body>
+</html>
+
+
+

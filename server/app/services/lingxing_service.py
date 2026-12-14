@@ -20,19 +20,22 @@ will reuse :func:`is_operate_active`, :func:`classify_tool`, and the audit table
 from __future__ import annotations
 
 import asyncio
+import logging
 import json
 import sqlite3
 import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional
 
 import httpx
 
 from app.core import hub_settings as _hs
 from app.core.config import settings
 from app.services import lingxing_openapi as _openapi
+
+logger = logging.getLogger("ivyea.services.lingxing_service")
 
 # --- MCP protocol constants -------------------------------------------------
 _PROTOCOL_VERSION = "2025-06-18"
@@ -89,7 +92,8 @@ def classify_tool(name: str) -> str:
 
 # --- audit store ------------------------------------------------------------
 def _db_path() -> Path:
-    return settings.data_dir / "lingxing.sqlite3"
+    from app.core.security import user_data_dir
+    return user_data_dir() / "lingxing.sqlite3"
 
 
 def _connect() -> sqlite3.Connection:
@@ -175,6 +179,24 @@ def init_db() -> None:
             )
             """
         )
+        # Rule-engine optimizer runs (background jobs with progress + result).
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS lingxing_optimizer_runs (
+                id          TEXT PRIMARY KEY,
+                sid         INTEGER,
+                started_at  TEXT,
+                finished_at TEXT,
+                status      TEXT,            -- running|done|failed
+                phase       TEXT,            -- human-readable current step
+                done        INTEGER,         -- progress numerator
+                total       INTEGER,         -- progress denominator
+                summary     TEXT,
+                result_json TEXT,
+                error       TEXT
+            )
+            """
+        )
         conn.commit()
     finally:
         conn.close()
@@ -200,7 +222,7 @@ def _audit(caller: str, tool: str, kind: str, args: Any, ok: bool,
             conn.close()
     except Exception:
         # Audit must never break the call path; swallow.
-        pass
+        logger.debug("json.dumps 失败（旁路，已忽略）", exc_info=True)
 
 
 def recent_audit(limit: int = 100) -> List[Dict[str, Any]]:
@@ -250,7 +272,17 @@ def _key() -> str:
 
 
 def _url() -> str:
-    return (_hs.get("lingxing_mcp_url") or "").strip()
+    """领星 MCP 地址。**http 会被升到 https。**
+
+    实测（2026-08-23）：``http://openmcp.lingxing.com/...`` 返回 302 跳到 https，
+    而 httpx 默认**不跟随重定向**、POST 更不会 —— 表现是"地址填得对、key 也对，
+    就是连不上"。历史默认值写的正是 http，存量安装库里存的也是 http，
+    所以这里在读的时候纠正：只改默认值救不了已经存了 http 的那些机器。
+    """
+    url = (_hs.get("lingxing_mcp_url") or "").strip()
+    if url.lower().startswith("http://") and "lingxing.com" in url.lower():
+        return "https://" + url[len("http://"):]
+    return url
 
 
 def is_master_enabled() -> bool:
@@ -273,6 +305,24 @@ def is_operate_active() -> bool:
     return True
 
 
+def _ticket_counts() -> Dict[str, int]:
+    """Ticket status counts for the UI badge (awaiting_human / reviewing)."""
+    out = {"awaiting_human": 0, "reviewing": 0, "executing": 0}
+    try:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "SELECT status, COUNT(*) FROM lingxing_op_ticket "
+                "WHERE status IN ('awaiting_human','reviewing','executing') GROUP BY status")
+            for status_, n in cur.fetchall():
+                out[str(status_)] = int(n)
+        finally:
+            conn.close()
+    except Exception:
+        logger.debug("_connect 失败（旁路，已忽略）", exc_info=True)
+    return out
+
+
 def status() -> Dict[str, Any]:
     """Config/health snapshot for the UI (no secrets)."""
     cfg = _cfg()
@@ -289,6 +339,8 @@ def status() -> Dict[str, Any]:
         "url": _url(),
         "openapi_configured": _openapi.is_configured(),
         "openapi_host": (cfg.get("lingxing_openapi_host") or ""),
+        # 最近一次真实换令牌的结果：ok=None 表示这次启动后还没试过。
+        "connection": _openapi.connection_state(),
         "master_enabled": is_master_enabled(),
         "operate_enabled": bool(cfg.get("lingxing_operate_enabled")),
         "operate_active": is_operate_active(),
@@ -300,6 +352,7 @@ def status() -> Dict[str, Any]:
         "scope_asins": cfg.get("lingxing_scope_asins") or "",
         "max_ops_per_run": cfg.get("lingxing_max_ops_per_run"),
         "max_change_pct": cfg.get("lingxing_max_change_pct"),
+        "ticket_counts": _ticket_counts(),
     }
 
 
@@ -368,7 +421,7 @@ class _McpSession:
             if self._client and self._session_id:
                 await self._client.delete(self._url, headers=self._req_headers())
         except Exception:
-            pass
+            logger.debug("self._client.delete 失败（旁路，已忽略）", exc_info=True)
         if self._client:
             await self._client.aclose()
         self._client = None
@@ -423,7 +476,7 @@ class _McpSession:
         try:
             await self._post({"jsonrpc": "2.0", "method": "notifications/initialized"})
         except LingXingError:
-            pass
+            logger.debug("self._post 失败（旁路，已忽略）", exc_info=True)
 
     async def list_tools(self) -> List[Dict[str, Any]]:
         if self._rate_limited:
@@ -537,7 +590,7 @@ async def call_openapi(route: str, params: Optional[Dict[str, Any]] = None, *,
     try:
         _openapi_limiter._min = max(0.05, float(_hs.get("lingxing_openapi_min_interval_ms")) / 1000.0)
     except (TypeError, ValueError):
-        pass
+        logger.debug("_openapi_limiter._min = max 失败（旁路，已忽略）", exc_info=True)
     await _openapi_limiter.acquire()
     t0 = time.monotonic()
     try:
