@@ -4,13 +4,25 @@ from __future__ import annotations
 import asyncio
 
 import app.routers.market as market
-import app.routers.playbook as playbook
+from app.services import market_research
+from app.services import playbook_report
+import pytest
+
 from app.services import (ai_synthesis_service, ivyea_ops_tools,
                           playbook_synthesis_service, sorftime_service)
+from app.services.insight import bridge as insight_bridge
+
+
+@pytest.fixture(autouse=True)
+def _old_flow(monkeypatch):
+    """这里测的是老路子（AI 直写 + 落老历史）。Sorftime 配好时市场 / 打法 / 深度分析改走统一报告引擎
+    （那条路在 test_insight 里测）；全量跑时别的测试会往系统配置写一个假 Sorftime key，
+    不钉住的话这几条会被分到新引擎、去连一个没人听的端口。"""
+    monkeypatch.setattr(insight_bridge, "available", lambda: False)
 
 
 def test_market_generate_report_persists_to_history(tmp_path, monkeypatch):
-    monkeypatch.setattr(market, "_history_db_path", lambda: str(tmp_path / "mh.sqlite3"))
+    monkeypatch.setattr(market_research, "history_db_path", lambda: str(tmp_path / "mh.sqlite3"))
 
     async def fake_kw(q, m, prog):
         return ({"k": 1}, [])
@@ -26,12 +38,12 @@ def test_market_generate_report_persists_to_history(tmp_path, monkeypatch):
     res = asyncio.run(ivyea_ops_tools.call_tool("market_generate_report", {"query": "yoga mat"}))
     assert res["ok"] is True
     assert res["result"]["saved_to"] == "market_history"
-    hist = market.get_history(_user="bridge")
+    hist = market_research.list_history()
     assert len(hist) == 1 and hist[0]["query"] == "yoga mat" and hist[0]["report"]
 
 
 def test_playbook_generate_report_persists_to_history(tmp_path, monkeypatch):
-    monkeypatch.setattr(playbook, "_history_db_path", lambda: str(tmp_path / "pb.sqlite3"))
+    monkeypatch.setattr(playbook_report, "history_db_path", lambda: str(tmp_path / "pb.sqlite3"))
 
     async def fake_kw(q, m, prog):
         return ({"k": 1}, [])
@@ -48,14 +60,15 @@ def test_playbook_generate_report_persists_to_history(tmp_path, monkeypatch):
     res = asyncio.run(ivyea_ops_tools.call_tool("playbook_generate_report", {"query": "yoga mat"}))
     assert res["ok"] is True
     assert res["result"]["saved_to"] == "playbook_history"
-    hist = playbook.get_history(_user="bridge")
+    hist = playbook_report.list_history()
     assert len(hist) == 1 and hist[0]["data_source"] == "sorftime"
 
 
 def test_deep_generate_report_persists_to_history(tmp_path, monkeypatch):
     import app.routers.deep_analysis as da
+    import app.services.deep_analysis as da_svc
     from app.services import sif_service
-    monkeypatch.setattr(da, "_history_db_path", lambda: str(tmp_path / "dh.sqlite3"))
+    monkeypatch.setattr(da_svc, "history_db_path", lambda: str(tmp_path / "dh.sqlite3"))
 
     async def fake_kw(q, c, a):
         return {"top": [{"asin": "B0", "share": 0.1}]}
@@ -80,6 +93,8 @@ def test_report_from_the_console_uses_the_main_brain_without_tools(monkeypatch):
     sent = {}
 
     class Resp:
+        status_code = 200
+
         async def __aenter__(self):
             return self
 
@@ -109,25 +124,30 @@ def test_report_from_the_console_uses_the_main_brain_without_tools(monkeypatch):
 
     from app.services import ivyea_agent_service
     monkeypatch.setattr(ivyea_agent_service, "ensure_available", lambda: {"available": True})
-    monkeypatch.setattr(ai_synthesis_service.httpx, "AsyncClient", Client)
-    monkeypatch.setattr(ai_synthesis_service, "_text_provider_chain", lambda: ["ivyea-agent"])
+    from app.services.agent_backends import ivyea as ivyea_backend
+    from app.services.agent_backends import registry
+    monkeypatch.setattr(ivyea_backend.httpx, "AsyncClient", Client)
+    monkeypatch.setattr(registry, "current_id", lambda: "ivyea")
     monkeypatch.setattr(ai_synthesis_service, "_build_prompt", lambda *a, **k: "p")
 
     async def run():
         return [(p, c) async for p, c in ai_synthesis_service.synthesize("keyword", "q", "US", {})]
 
     out = asyncio.run(run())
-    assert ("ivyea-agent", "# 报告") in out
+    assert ("ivyea", "# 报告") in out
     assert sent["use_tools"] is False and "ops_bridge" not in sent
 
 
-def test_default_text_chain_leads_with_ivyea_agent():
-    # Direction 1: panels default to IvyeaAgent (chain order), even with no config set.
-    assert ai_synthesis_service._text_provider_chain()[0] == "ivyea-agent"
+def test_default_text_chain_leads_with_ivyea_agent(monkeypatch):
+    # 没选过全局智能体（老用户/新装）就是 IvyeaAgent —— 改默认不能打断不做设置的人
+    from app.core import hub_settings
+    real = hub_settings.get
+    monkeypatch.setattr(hub_settings, "get", lambda k, d=None: "" if k == "global_agent" else real(k, d))
+    assert ai_synthesis_service._text_provider_chain()[0] == "ivyea"
 
 
 def test_market_data_source_dispatch(monkeypatch, tmp_path):
-    monkeypatch.setattr(market, "_history_db_path", lambda: str(tmp_path / "mh.sqlite3"))
+    monkeypatch.setattr(market_research, "history_db_path", lambda: str(tmp_path / "mh.sqlite3"))
     from app.services import sellersprite_service
     seen = {"src": None}
 
@@ -147,15 +167,15 @@ def test_market_data_source_dispatch(monkeypatch, tmp_path):
 
     monkeypatch.setattr(ai_synthesis_service, "synthesize", fake_synth)
 
-    asyncio.run(market.generate_report("keyword", "yoga mat", "US", "sellersprite"))
+    asyncio.run(market_research.generate_report("keyword", "yoga mat", "US", "sellersprite"))
     assert seen["src"] == "sellersprite"
-    assert market.get_history(_user="bridge")[0]["data_source"] == "sellersprite"
-    asyncio.run(market.generate_report("keyword", "yoga mat", "US", "sorftime"))
+    assert market_research.list_history()[0]["data_source"] == "sellersprite"
+    asyncio.run(market_research.generate_report("keyword", "yoga mat", "US", "sorftime"))
     assert seen["src"] == "sorftime"
 
 
 def test_playbook_data_source_dispatch_and_prompt_label(monkeypatch, tmp_path):
-    monkeypatch.setattr(playbook, "_history_db_path", lambda: str(tmp_path / "pb-source.sqlite3"))
+    monkeypatch.setattr(playbook_report, "history_db_path", lambda: str(tmp_path / "pb-source.sqlite3"))
     from app.services import sellersprite_service
     seen = {"pipeline": None, "source": None}
 
@@ -175,12 +195,12 @@ def test_playbook_data_source_dispatch_and_prompt_label(monkeypatch, tmp_path):
     monkeypatch.setattr(sorftime_service, "keyword_pipeline", sf_kw)
     monkeypatch.setattr(playbook_synthesis_service, "synthesize", fake_synth)
 
-    result = asyncio.run(playbook.generate_report(
+    result = asyncio.run(playbook_report.generate_report(
         "keyword", "yoga mat", "US", "29.99", "8", "sellersprite",
     ))
     assert seen == {"pipeline": "sellersprite", "source": "卖家精灵"}
     assert result["data_source"] == "sellersprite"
-    assert playbook.get_history(_user="bridge")[0]["data_source"] == "sellersprite"
+    assert playbook_report.list_history()[0]["data_source"] == "sellersprite"
 
 
 def test_streams_report_actual_selected_data_source(monkeypatch):

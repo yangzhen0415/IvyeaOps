@@ -42,6 +42,23 @@ def test_split_report_and_json_extracts_tail_block():
     assert data["overview"]["asin"] == "B01"
 
 
+def test_split_report_and_json_repairs_quotes_and_keeps_text_after_the_block():
+    """2026-12-03 广告审计实跑：JSON 里一句「增长点就在"厚"这个属性上」让结构化结果整块丢掉
+    （xlsx / HTML / 交付物都下不了）；块后面「需要你拍板的点」也被切掉了。"""
+    from app.services.asin_audit import _split_report_and_json
+
+    raw = (
+        "# Report\n\nbody text\n\n"
+        "```json\n"
+        '{"findings": [{"reasoning": "增长点就在"厚"这个属性上"}],}\n'
+        "```\n\n"
+        "## 需要你拍板的点\n1. 要不要放开精准否定\n"
+    )
+    md, data = _split_report_and_json(raw)
+    assert data == {"findings": [{"reasoning": '增长点就在"厚"这个属性上'}]}
+    assert "```json" not in md and "body text" in md and "需要你拍板的点" in md
+
+
 def test_split_report_and_json_missing_returns_raw():
     from app.services.asin_audit import _split_report_and_json
 
@@ -242,47 +259,40 @@ def test_download_html_renders_self_contained(tmp_path, monkeypatch):
     assert asin_audit.download_path("emptyjob", "html") is None
 
 
-def test_runner_status_lists_embedded_and_legacy_runners(monkeypatch):
-    """runner_status should expose IvyeaAgent first, then legacy CLI runners."""
-    from app.services import asin_audit
+def test_runner_status_comes_from_the_agent_registry(monkeypatch):
+    """执行器选择器：一行「自动」+ 五家各一行，名字用老执行器名（前端和老任务认它）。"""
+    from app.services import asin_audit, audit_runner
+    from app.services.agent_backends.protocol import Detection
 
-    monkeypatch.setattr(asin_audit, "_ivyea_agent_available", lambda: (True, ""))
-    monkeypatch.setattr(
-        asin_audit,
-        "_cli_runner_status",
-        lambda: [
-            {"name": "auto", "auto_resolved_to": "hermes", "available": True},
-            {"name": "hermes", "label": "Hermes", "available": True, "path": "/bin/hermes", "reason": None},
-            {"name": "codex", "label": "Codex", "available": True, "path": "/bin/codex", "reason": None},
-            {"name": "claude", "label": "Claude", "available": True, "path": "/bin/claude", "reason": None},
-        ],
-    )
+    dets = [Detection(id=i, label=i.title(), installed=True, ready=(i != "hermes"),
+                      problem="" if i != "hermes" else "没登录")
+            for i in ("ivyea", "claude", "codex", "antigravity", "hermes")]
+    monkeypatch.setattr(audit_runner.registry, "detect_all", lambda fresh=False: dets)
+    monkeypatch.setattr(audit_runner.registry, "detect", lambda i, fresh=False: next(d for d in dets if d.id == i))
+    monkeypatch.setattr(audit_runner, "audit_default", lambda: "ivyea")
     rows = asin_audit.runner_status()
     names = [r["name"] for r in rows]
-    assert names[0] == "auto"
-    assert rows[0]["auto_resolved_to"] == "ivyea-agent"
-    for n in ("ivyea-agent", "hermes", "codex", "claude"):
-        assert n in names
+    assert names[0] == "auto" and rows[0]["auto_resolved_to"] == "ivyea-agent"
+    assert set(names[1:]) == {"ivyea-agent", "claude", "codex", "antigravity", "hermes"}
+    hermes = next(r for r in rows if r["name"] == "hermes")
+    assert hermes["available"] is False and hermes["reason"] == "没登录"
 
 
 @pytest.mark.asyncio
-async def test_start_job_accepts_ivyea_agent_runner(tmp_path, monkeypatch):
-    from app.services import asin_audit
+async def test_start_job_accepts_every_registered_runner_name(tmp_path, monkeypatch):
+    from app.services import asin_audit, audit_runner
 
     root = tmp_path / "audits"
     root.mkdir()
     monkeypatch.setattr(asin_audit, "AUDIT_ROOT", root)
-    monkeypatch.setattr(
-        asin_audit,
-        "_resolve_audit_runner",
-        lambda pref: ("ivyea-agent", None, ""),
-    )
+    monkeypatch.setattr(audit_runner, "resolve",
+                        lambda pref: (audit_runner.Resolved("ivyea", "IvyeaAgent", "ivyea-agent"), ""))
 
     async def fake_run(job):
         job.status = "done"
         asin_audit._write_meta(job)
 
-    monkeypatch.setattr(asin_audit, "_run_claude", fake_run)
+    monkeypatch.setattr(asin_audit, "_run_job", fake_run)
 
     job = await asin_audit.start_job(
         asin="B0TEST1234",
@@ -294,15 +304,44 @@ async def test_start_job_accepts_ivyea_agent_runner(tmp_path, monkeypatch):
 
     assert job.runner_pref == "ivyea-agent"
     assert (root / job.job_id / "meta.json").is_file()
+    with pytest.raises(ValueError):
+        await asin_audit.start_job(asin="B0TEST1234", marketplace="US", mode="full", runner_pref="nope")
 
 
-def test_build_runner_cmd_per_runner():
-    from app.services.asin_audit import _build_runner_cmd
+@pytest.mark.asyncio
+async def test_run_job_saves_report_json_and_steps(tmp_path, monkeypatch):
+    """跑完：stdout.log = 完整正文，report.md / report.json 拆开，过程事件存 steps.json；
+    交给智能体的是「只读 + 技能 + 知识检索」，不点任何一家的名字。"""
+    from app.services import asin_audit, audit_runner
+    from app.services.agent_backends.protocol import TaskResult
 
-    assert _build_runner_cmd("hermes", "/bin/hermes", "hi")[:2] == ["/bin/hermes", "-z"]
-    assert _build_runner_cmd("codex", "/bin/codex", "hi")[:2] == ["/bin/codex", "exec"]
-    cc = _build_runner_cmd("claude", "/bin/claude", "hi")
-    assert "--print" in cc and "bypassPermissions" in cc
+    monkeypatch.setattr(asin_audit, "AUDIT_ROOT", tmp_path)
+    seen = {}
+
+    class Fake:
+        label = "假智能体"
+
+        async def run_task(self, req):
+            seen["req"] = req
+            req.on_progress("text", "# 报告\n")
+            req.on_progress("step", "正在调用 product_detail…")
+            return TaskResult(text='# 报告\n正文\n```json\n{"asin": "B0TEST1234"}\n```',
+                              events=[{"type": "tool_use", "name": "product_detail"}])
+
+    monkeypatch.setattr(audit_runner, "resolve", lambda pref: (audit_runner.Resolved("fake", "假智能体", "fake"), ""))
+    monkeypatch.setattr(audit_runner.registry, "get", lambda _id: Fake())
+    job = asin_audit.Job(job_id="runjob0001", asin="B0TEST1234", marketplace="US", mode="full")
+    await asin_audit._run_job(job)
+
+    assert job.status == "done", job.error
+    jd = tmp_path / job.job_id
+    assert (jd / "report.md").read_text(encoding="utf-8").startswith("# 报告")
+    assert json.loads((jd / "report.json").read_text(encoding="utf-8")) == {"asin": "B0TEST1234"}
+    assert json.loads((jd / "steps.json").read_text(encoding="utf-8"))[0]["name"] == "product_detail"
+    req = seen["req"]
+    assert req.write is False and req.retrieval is True
+    assert req.skill == asin_audit.AUDIT_SKILL and req.builtin_skill == asin_audit.AUDIT_BUILTIN_SKILL
+    assert "B0TEST1234" in req.prompt
 
 
 def test_sweep_stale_running_rewrites_ghost_jobs(tmp_path, monkeypatch):

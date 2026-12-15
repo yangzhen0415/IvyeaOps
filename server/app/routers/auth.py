@@ -18,7 +18,7 @@ from app.core.security import (
     require_user_info,
     verify_password,
 )
-from app.services import users_service
+from app.core import users as users_service
 
 router = APIRouter()
 

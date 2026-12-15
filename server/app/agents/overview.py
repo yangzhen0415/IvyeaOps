@@ -9,13 +9,9 @@ import json
 import logging
 import os
 import re
-import shutil
-import subprocess
-import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from app.core.proc import no_window_kwargs
 
 logger = logging.getLogger("ivyea.agents.overview")
 
@@ -28,61 +24,22 @@ _META = {
     "hermes": ("Hermes", "开源命令行智能体，可接自己的模型"),
     "ivyea": ("IvyeaAgent", "本机自带。运营类的事直接去任务台更顺手"),
 }
-_VERSIONS: Dict[str, tuple[float, str]] = {}
 
 
 def find(provider: str) -> Optional[str]:
-    from app.services import runners
-    path = runners._find_bin({"ivyea": "ivyea-agent"}.get(provider, provider))   # noqa: SLF001
-    if path and (os.path.isfile(path) or shutil.which(path)):
-        return path
-    return None
+    """可执行文件路径。全仓库只有一份搜索规则：services/agent_backends/locate。"""
+    from app.services.agent_backends import locate
+    return locate.find(provider)
 
 
 def _version(path: str) -> str:
-    """版本号。最多等 1.5 秒：Hermes 的 --version 会顺手联网查更新，要 10 秒，不能拖着整页等。
-    没等到的在后台接着取，下次打开就有了。"""
-    t = threading.Thread(target=lambda: _read_version(path), daemon=True, name="agent-version")
-    t.start()
-    t.join(1.5)
-    return (_VERSIONS.get(path) or (0.0, ""))[1]
-
-
-def _read_version(path: str) -> str:
-    """`--version` 的第一个版本号。按文件改动时间缓存：升级了自然失效。"""
-    try:
-        stamp = os.stat(os.path.realpath(path)).st_mtime
-    except OSError:
-        stamp = 0.0
-    hit = _VERSIONS.get(path)
-    if hit and hit[0] == stamp:
-        return hit[1]
-    try:
-        env = {**os.environ, "PATH": os.pathsep.join([str(Path(path).parent), os.environ.get("PATH", "")])}
-        out = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             timeout=40, stdin=subprocess.DEVNULL, env=env, **no_window_kwargs())
-        m = re.search(r"\d+\.\d+(?:\.\d+)?", (out.stdout or "") + (out.stderr or ""))
-        ver = m.group(0) if m else ""
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    _VERSIONS[path] = (stamp, ver)
-    return ver
+    from app.services.agent_backends import locate
+    return locate.version(path)
 
 
 def _codex_account() -> Dict[str, Any]:
-    """只看有没有凭据和是哪种，不取值。"""
-    if (os.environ.get("OPENAI_API_KEY") or "").strip():
-        return {"ok": True, "account": "API Key"}
-    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    try:
-        d = json.loads((home / "auth.json").read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"ok": False, "account": ""}
-    if isinstance(d.get("tokens"), dict) and d["tokens"].get("access_token"):
-        return {"ok": True, "account": "ChatGPT 账号"}
-    if d.get("OPENAI_API_KEY"):
-        return {"ok": True, "account": "API Key"}
-    return {"ok": False, "account": ""}
+    from app.services.agent_backends.codex import codex_account
+    return codex_account()
 
 
 def _ivyea_state() -> Dict[str, Any]:
@@ -98,6 +55,12 @@ def _ivyea_state() -> Dict[str, Any]:
     return {"ok": ok, "up": bool(st.get("available")), "model": str(model.get("model") or "")}
 
 
+def _claude_credentials() -> dict:
+    """搬到了 Claude 适配器（services/agent_backends/claude.py），这里留个名字给测试和老调用方。"""
+    from app.services.agent_backends.claude import claude_credentials
+    return claude_credentials()
+
+
 def status(provider: str) -> Dict[str, Any]:
     """一家的状态。fix：install=去装 / login=去登录 / settings=去系统配置 / 空=不用管。"""
     name, desc = _META[provider]
@@ -110,7 +73,6 @@ def status(provider: str) -> Dict[str, Any]:
         return {**out, "problem": "没安装", "fix": "install"}
     out.update(installed=True, version=_version(path))
     if provider == "claude":
-        from app.agents.routers.providers import _claude_credentials
         c = _claude_credentials()
         if c["authenticated"]:
             out.update(ready=True, account="API Key" if c.get("method") == "api_key" else (c.get("email") or "Claude 账号"))
@@ -121,9 +83,9 @@ def status(provider: str) -> Dict[str, Any]:
         c = _codex_account()
         out.update(ready=c["ok"], account=c["account"], **({} if c["ok"] else {"problem": "装好了，还没登录", "fix": "login"}))
     elif provider == "hermes":
-        from app.services.agent_registry import _read_hermes_models
+        from app.services.agent_backends.hermes import configured_models
         try:
-            models = _read_hermes_models()
+            models = configured_models()
         except Exception:  # noqa: BLE001
             models = []
         out.update(ready=bool(models), model=models[0] if models else "", account="~/.hermes/config.yaml" if models else "",

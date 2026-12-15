@@ -16,12 +16,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Union
 
-from fastapi import HTTPException
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from app.core import permissions as module_permissions
 from app.core.config import settings
+from app.core.errors import ServiceError
 from app.services.capabilities import cards, grants, policy, registry, results, table, tasks
+from app.services.agent_context import bound_workspace_roots as _show_image_roots
+from app.services.agent_context import current_principal as _principal
 from app.services.capabilities.invoke import InvokeError, invoke
 
 logger = logging.getLogger("ivyea.services.ops_tools")
@@ -43,20 +45,6 @@ class OpsTool:
     handler: Handler
     destructive: bool = False
     long_running: bool = False
-
-
-def _principal() -> dict[str, Any]:
-    from app.core.security import ADMIN_ID, current_user
-    cu = current_user.get()
-    if cu:
-        return {
-            "id": cu.get("id"),
-            "role": cu.get("role", "user"),
-            "email": cu.get("email", ""),
-            "permissions": list(cu.get("permissions") or []),
-            "position": cu.get("position", ""),
-        }
-    return {"id": ADMIN_ID, "role": "admin", "email": settings.admin_user, "permissions": []}
 
 
 def issue_bridge_token(mode: str = "none", principal: dict[str, Any] | None = None) -> str:
@@ -100,15 +88,15 @@ def bridge_context(token: str) -> BridgeContext:
     try:
         data = _serializer.loads(token, max_age=grants.TOKEN_MAX_AGE)
     except SignatureExpired as exc:
-        raise HTTPException(status_code=401, detail="IvyeaAgent bridge token expired") from exc
+        raise ServiceError(status_code=401, detail="IvyeaAgent bridge token expired") from exc
     except BadSignature as exc:
-        raise HTTPException(status_code=401, detail="IvyeaAgent bridge token invalid") from exc
+        raise ServiceError(status_code=401, detail="IvyeaAgent bridge token invalid") from exc
     principal = data.get("principal") if isinstance(data, dict) else None
     if not isinstance(principal, dict) or not principal.get("role"):
-        raise HTTPException(status_code=401, detail="IvyeaAgent bridge token missing principal")
+        raise ServiceError(status_code=401, detail="IvyeaAgent bridge token missing principal")
     jti = str(data.get("jti") or "")
     if grants.is_revoked(jti):
-        raise HTTPException(status_code=401, detail="这一轮已经结束，工具桥已收回")
+        raise ServiceError(status_code=401, detail="这一轮已经结束，工具桥已收回")
     mode = str(data.get("mode") or "none")
     return BridgeContext(
         principal={
@@ -207,35 +195,35 @@ def _arr(item: dict[str, Any], desc: str = "") -> dict[str, Any]:
 
 
 async def _home_list_watch(args: dict[str, Any]) -> Any:
-    from app.routers import home
-    return home.list_watch(_user="bridge")
+    from app.services.watchlist import asins
+    return asins.list_watch()
 
 
 async def _home_add_watch(args: dict[str, Any]) -> Any:
-    from app.routers import home
-    return home.add_watch(home.WatchIn(
+    from app.services.watchlist import asins
+    return asins.add_watch(
         asin=str(args.get("asin") or "").strip().upper(),
         marketplace=str(args.get("marketplace") or "US").strip().upper(),
         kind=str(args.get("kind") or "competitor").strip(),
         label=str(args.get("label") or "").strip(),
-    ), _user="bridge")
+    )
 
 
 async def _home_pulse(args: dict[str, Any]) -> Any:
-    from app.routers import home
-    return await home.pulse(home.PulseReq(
+    from app.services.watchlist import asins
+    return await asins.pulse(
         asin=str(args.get("asin") or "").strip().upper(),
         marketplace=str(args.get("marketplace") or "US").strip().upper(),
-    ), _user="bridge")
+    )
 
 
 async def _market_history(args: dict[str, Any]) -> Any:
-    from app.routers import market
-    return market.get_history(_user="bridge")
+    from app.services import market_research
+    return market_research.list_history()
 
 
 async def _market_collect(args: dict[str, Any]) -> Any:
-    from app.routers import market
+    from app.services import market_research
     mode = str(args.get("mode") or "keyword").strip().lower()
     query = str(args.get("query") or "").strip()
     marketplace = str(args.get("marketplace") or "US").strip().upper()
@@ -246,38 +234,38 @@ async def _market_collect(args: dict[str, Any]) -> Any:
     async def _progress(_step: str, _done: int, _total: int) -> None:
         return None
 
-    service = market._pipeline_for(data_source)
+    service = market_research.pipeline_for(data_source)
     if mode == "asin":
         data, errors = await service.asin_pipeline(query, marketplace, _progress)
     else:
         mode = "keyword"
         data, errors = await service.keyword_pipeline(query, marketplace, _progress)
     return {"mode": mode, "query": query, "marketplace": marketplace,
-            "data_source": data_source, "data_source_label": market._source_label(data_source),
+            "data_source": data_source, "data_source_label": market_research.source_label(data_source),
             "data": _limit(data), "warnings": errors}
 
 
 async def _market_generate_report(args: dict[str, Any]) -> Any:
-    from app.routers import market
+    from app.services import market_research
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("query is required")
     mode = str(args.get("mode") or "keyword").strip().lower()
     marketplace = str(args.get("marketplace") or "US").strip().upper()
     data_source = str(args.get("data_source") or "sorftime").strip().lower()
-    res = await market.generate_report(mode, query, marketplace, data_source)
-    # 报告已落库到市场调研历史；正文截断，避免回灌爆上下文（agent 可再 read 历史拿全文）。
+    res = await market_research.generate_report(mode, query, marketplace, data_source)
+    # 报告已落库（Sorftime 进统一报告任务 insight_jobs，其他源进市场调研历史）；正文截断，避免回灌爆上下文。
     return {"id": res["id"], "mode": res["mode"], "query": res["query"],
             "marketplace": res["marketplace"], "provider": res["provider"],
             "data_source": res["data_source"], "data_source_label": res["data_source_label"],
             "elapsed_s": res["elapsed_s"], "warnings": res.get("warnings") or [],
-            "saved_to": "market_history",
+            "saved_to": res.get("saved_to") or "market_history", "verdict": res.get("verdict"),
             "report": _limit(res["report"], 12000)}
 
 
 async def _playbook_history(args: dict[str, Any]) -> Any:
-    from app.routers import playbook
-    return playbook.get_history(_user="bridge")
+    from app.services import playbook_report
+    return playbook_report.list_history()
 
 
 async def _image_generate(args: dict[str, Any]) -> Any:
@@ -288,55 +276,27 @@ async def _image_generate(args: dict[str, Any]) -> Any:
     agent 手里没有任何手段去调它，只能回一句"我做不到"。而这条链路本来就在
     这台机器上配好了。
     """
-    from app.routers import assistant
+    from app.services import assistant_media
 
     prompt = str(args.get("prompt") or "").strip()
     if not prompt:
         raise ValueError("prompt is required")
     refs = [u for u in (args.get("image_urls") or []) if isinstance(u, str) and u.strip()]
-    req = assistant.ImageReq(
-        prompt=prompt,
+    out = await assistant_media.submit_image(
+        prompt,
         size=str(args.get("size") or "1024x1024"),
         n=max(1, min(int(args.get("n") or 1), 4)),
         image_urls=refs or None,
     )
-    out = await assistant.image_submit(req)
     return {**out, "note": "已提交作图任务。用 image_status 查询进度，通常十几秒到一分钟。"}
 
 
 async def _image_status(args: dict[str, Any]) -> Any:
-    from app.routers import assistant
+    from app.services import assistant_media
     task_id = str(args.get("task_id") or "").strip()
     if not task_id:
         raise ValueError("task_id is required")
-    return await assistant.image_status(task_id)
-
-
-def _show_image_roots() -> list[Path]:
-    """`show_image` 允许读取的目录。
-
-    **就是"工作区绑的目录"，不另发明一套授权。** 给工作区绑目录本来就是这套系统里
-    管 Agent 文件访问面的那个授权动作（仅限管理员，见 console_sessions.create_workspace
-    的注释：和 MCP 的 stdio command 是同一类）。这里复用它，等于"Agent 能读写的地方
-    就是它能给你看图的地方" —— 没有新增任何访问面。
-
-    没绑目录的工作区（比如默认工作区）不在这里面：那种情况下 Agent 用的是自己的
-    进程 cwd，而那是个 ops 无从知道、也从没被授权过的目录。宁可让工具报一句
-    "去给工作区绑个目录"，也不能自己猜一个路径就放行。
-    """
-    from app.services import console_sessions
-    principal = _principal()
-    email = str(principal.get("email") or principal.get("id") or "")
-    roots: list[Path] = []
-    for ws in console_sessions.list_workspaces(email, principal.get("role") == "admin"):
-        raw = str(ws.get("path") or "").strip()
-        if not raw:
-            continue
-        try:
-            roots.append(Path(raw).expanduser().resolve())
-        except OSError:
-            continue
-    return roots
+    return await assistant_media.image_status(task_id)
 
 
 def _show_image(args: dict[str, Any]) -> Any:
@@ -345,7 +305,7 @@ def _show_image(args: dict[str, Any]) -> Any:
     图片本体**不进模型**（和用户贴图那条路一样）：ops 把文件复制进会话图库、换一个
     站内地址回给模型，模型只要把 `![](地址)` 写进正文，前端就渲染成图。
     """
-    from app.routers import assistant
+    from app.services import assistant_media
 
     raw_path = str(args.get("path") or "").strip()
     if not raw_path:
@@ -371,7 +331,7 @@ def _show_image(args: dict[str, Any]) -> Any:
         data = target.read_bytes()
     except OSError as exc:
         raise ValueError(f"读不了这个文件：{exc}") from exc
-    url, size = assistant.store_session_image(data)     # 大小/魔数校验都在里面
+    url, size = assistant_media.store_session_image(data)     # 大小/魔数校验都在里面
     return {
         "url": url,
         "bytes": size,
@@ -382,11 +342,11 @@ def _show_image(args: dict[str, Any]) -> Any:
 
 
 async def _playbook_generate_report(args: dict[str, Any]) -> Any:
-    from app.routers import playbook
+    from app.services import playbook_report
     query = str(args.get("query") or "").strip()
     if not query:
         raise ValueError("query is required")
-    res = await playbook.generate_report(
+    res = await playbook_report.generate_report(
         str(args.get("mode") or "keyword").strip().lower(),
         query, str(args.get("marketplace") or "US").strip().upper(),
         str(args.get("price") or ""), str(args.get("cost") or ""),
@@ -395,42 +355,43 @@ async def _playbook_generate_report(args: dict[str, Any]) -> Any:
             "marketplace": res["marketplace"], "provider": res["provider"],
             "data_source": res["data_source"], "data_source_label": res["data_source_label"],
             "elapsed_s": res["elapsed_s"], "warnings": res.get("warnings") or [],
-            "saved_to": "playbook_history", "report": _limit(res["report"], 12000)}
+            "saved_to": res.get("saved_to") or "playbook_history", "verdict": res.get("verdict"),
+            "report": _limit(res["report"], 12000)}
 
 
 async def _asin_audit_start(args: dict[str, Any]) -> Any:
-    from app.routers import amazon
-    return await amazon.audit_start(amazon.AuditStartBody(
+    from app.services import asin_audit
+    return await asin_audit.start(
         asin=str(args.get("asin") or "").strip().upper(),
         marketplace=str(args.get("marketplace") or "US").strip().upper(),
         mode=str(args.get("mode") or "full").strip() or "full",
         runner=str(args.get("runner") or "auto").strip() or "auto",
-    ), _user="bridge")
+    )
 
 
 async def _asin_audit_list(args: dict[str, Any]) -> Any:
-    from app.routers import amazon
-    return amazon.audit_list(limit=int(args.get("limit") or 20), _user="bridge")
+    from app.services import asin_audit
+    return asin_audit.overview(int(args.get("limit") or 20))
 
 
 async def _asin_audit_status(args: dict[str, Any]) -> Any:
-    from app.routers import amazon
-    return amazon.audit_get(str(args.get("job_id") or ""), _user="bridge")
+    from app.services import asin_audit
+    return asin_audit.status_of(str(args.get("job_id") or ""))
 
 
 async def _ad_audit_list(args: dict[str, Any]) -> Any:
-    from app.routers import ad_audit
-    return ad_audit.ad_list(limit=int(args.get("limit") or 20), _user="bridge")
+    from app.services import ad_audit
+    return ad_audit.overview(int(args.get("limit") or 20))
 
 
 async def _ad_audit_status(args: dict[str, Any]) -> Any:
-    from app.routers import ad_audit
-    return ad_audit.ad_get(str(args.get("job_id") or ""), _user="bridge")
+    from app.services import ad_audit
+    return ad_audit.status_of(str(args.get("job_id") or ""))
 
 
 async def _ad_audit_start(args: dict[str, Any]) -> Any:
-    from app.routers import ad_audit
-    return await ad_audit.ad_start(ad_audit.AdStartBody(
+    from app.services import ad_audit
+    return await ad_audit.start(
         job_id=str(args.get("job_id") or ""),
         goal=str(args.get("goal") or "profit"),
         output_mode=str(args.get("output_mode") or "report"),
@@ -439,93 +400,93 @@ async def _ad_audit_start(args: dict[str, Any]) -> Any:
         protected_keywords=list(args.get("protected_keywords") or []),
         runner=str(args.get("runner") or "auto"),
         daily_budgets=dict(args.get("daily_budgets") or {}),
-    ), _user="bridge")
+    )
 
 
 async def _listing_projects(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return listing.list_projects(_user="bridge")
+    from app.services.listing import projects
+    return projects.list_projects()
 
 
 async def _listing_create_project(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return await listing.create_project(listing.CreateProjectReq(
+    from app.services.listing import projects
+    return await projects.create_project(projects.CreateProjectReq(
         asin=str(args.get("asin") or "").strip().upper(),
         marketplace=str(args.get("marketplace") or "US").strip().upper(),
         supplier_url=str(args.get("supplier_url") or "") or None,
-    ), _user="bridge")
+    ))
 
 
 async def _listing_get_project(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return listing.get_project(str(args.get("project_id") or ""), _user="bridge")
+    from app.services.listing import projects
+    return projects.get_project(str(args.get("project_id") or ""))
 
 
 async def _listing_scrape(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return await listing.scrape(str(args.get("project_id") or ""), _user="bridge")
+    from app.services.listing import scrape
+    return await scrape.scrape(str(args.get("project_id") or ""))
 
 
 async def _listing_copy_jobs(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return listing.list_copy_jobs(_user="bridge")
+    from app.services.listing import copywriting
+    return copywriting.list_copy_jobs()
 
 
 async def _listing_create_copy_job(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return await listing.create_copy_job(listing.CopyJobReq(
+    from app.services.listing import copywriting
+    return await copywriting.create_copy_job(copywriting.CopyJobReq(
         marketplace=str(args.get("marketplace") or "US").strip().upper(),
         product_type=str(args.get("product_type") or "").strip(),
         asins=list(args.get("asins") or []),
         product_notes=str(args.get("product_notes") or ""),
         project_id=str(args.get("project_id") or "") or None,
-    ), _user="bridge")
+    ))
 
 
 async def _listing_start_copy_job(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return await listing.start_copy_job(str(args.get("job_id") or ""), _user="bridge")
+    from app.services.listing import copywriting
+    return await copywriting.start_copy_job(str(args.get("job_id") or ""))
 
 
 async def _listing_get_copy_job(args: dict[str, Any]) -> Any:
-    from app.routers import listing
-    return listing.get_copy_job(str(args.get("job_id") or ""), _user="bridge")
+    from app.services.listing import copywriting
+    return copywriting.get_copy_job(str(args.get("job_id") or ""))
 
 
 async def _deep_keyword(args: dict[str, Any]) -> Any:
-    from app.routers import deep_analysis
-    return await deep_analysis.keyword_competition(deep_analysis.KeywordReq(
-        keyword=str(args.get("keyword") or ""),
-        country=str(args.get("country") or "US"),
-        asin=str(args.get("asin") or ""),
-    ))
+    from app.services import deep_analysis
+    keyword = str(args.get("keyword") or "")
+    if not keyword:
+        raise ValueError("keyword is required")
+    return await deep_analysis.keyword_competition(
+        keyword, str(args.get("country") or "US"), str(args.get("asin") or ""))
 
 
 async def _deep_competitor(args: dict[str, Any]) -> Any:
-    from app.routers import deep_analysis
-    return await deep_analysis.competitor_lookup(deep_analysis.CompetitorReq(
-        asin=str(args.get("asin") or ""),
-        country=str(args.get("country") or "US"),
-        time_type=str(args.get("time_type") or "lately"),
-        time_value=str(args.get("time_value") or "7"),
-    ))
+    from app.services import deep_analysis
+    asin = str(args.get("asin") or "")
+    if not asin:
+        raise ValueError("asin is required")
+    return await deep_analysis.competitor_lookup(
+        asin, str(args.get("country") or "US"),
+        str(args.get("time_type") or "lately"), str(args.get("time_value") or "7"))
 
 
 async def _deep_traffic(args: dict[str, Any]) -> Any:
-    from app.routers import deep_analysis
-    return await deep_analysis.traffic_diagnosis(deep_analysis.TrafficReq(
-        asin=str(args.get("asin") or ""),
-        country=str(args.get("country") or "US"),
-    ))
+    from app.services import deep_analysis
+    asin = str(args.get("asin") or "")
+    if not asin:
+        raise ValueError("asin is required")
+    return await deep_analysis.traffic_diagnosis(asin, str(args.get("country") or "US"))
 
 
 async def _deep_history(args: dict[str, Any]) -> Any:
-    from app.routers import deep_analysis
-    return deep_analysis.get_history(_user="bridge")
+    from app.services import deep_analysis
+    return deep_analysis.list_history()
 
 
 async def _deep_generate_report(args: dict[str, Any]) -> Any:
-    from app.routers import deep_analysis
+    from app.services import deep_analysis
     tool = str(args.get("tool") or "").strip().lower()
     query = str(args.get("query") or args.get("asin") or args.get("keyword") or "").strip()
     if not query:
@@ -533,26 +494,27 @@ async def _deep_generate_report(args: dict[str, Any]) -> Any:
     res = await deep_analysis.generate_report(tool, query, str(args.get("country") or "US").strip().upper())
     return {"id": res["id"], "tool": res["tool"], "title": res["title"], "query": res["query"],
             "country": res["country"], "elapsed_s": res["elapsed_s"],
-            "saved_to": "deep_analysis_history", "report": _limit(res["report"], 12000)}
+            "saved_to": res.get("saved_to") or "deep_analysis_history", "verdict": res.get("verdict"),
+            "report": _limit(res["report"], 12000)}
 
 
 async def _monitor_snapshot(args: dict[str, Any]) -> Any:
-    from app.routers import monitor
-    return monitor.snapshot(_user="bridge")
+    from app.services import system_monitor
+    return system_monitor.snapshot()
 
 
 async def _monitor_services(args: dict[str, Any]) -> Any:
-    from app.routers import monitor
-    return monitor.services(_user="bridge")
+    from app.services import system_monitor
+    return system_monitor.list_services()
 
 
 async def _monitor_token_usage(args: dict[str, Any]) -> Any:
-    from app.routers import monitor
-    return monitor.token_usage(_user="bridge")
+    from app.services import token_report
+    return token_report.summary()
 
 
 async def _skill_tools_list(args: dict[str, Any]) -> Any:
-    from app.routers import skill_tools
+    from app.services import skill_tools
     res = skill_tools.list_tools(
         q=str(args.get("query") or "") or None,
         category=str(args.get("category") or "") or None,
@@ -566,13 +528,13 @@ async def _skill_tools_list(args: dict[str, Any]) -> Any:
 
 
 async def _lingxing_status(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.status()
+    from app.services import lingxing_console
+    return await lingxing_console.status()
 
 
 async def _lingxing_dashboard(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.dashboard(
+    from app.services import lingxing_console
+    return await lingxing_console.dashboard(
         sids=str(args.get("sids") or ""),
         days=int(args.get("days") or 7),
     )
@@ -622,6 +584,117 @@ async def _bi_query(args: dict[str, Any]) -> Any:
     return _limit(res)
 
 
+_WAIT_S = 240   # 见 _lingxing_optimizer 的说明：nginx 对 /api/ 读超时 300 秒，等得比它久代理会先断
+
+
+async def _wait_insight(job_id: str) -> dict[str, Any]:
+    import asyncio
+    import time as _time
+    from app.services.insight import jobs
+    deadline = _time.monotonic() + _WAIT_S
+    while True:
+        job = jobs.get(job_id) or {}
+        if job.get("status") in ("done", "failed", "cancelled") or _time.monotonic() >= deadline:
+            return job
+        await asyncio.sleep(2)
+
+
+async def _keyword_strategy(args: dict[str, Any]) -> Any:
+    """关键词策略：启动（或续查）一份后台报告，最多等 4 分钟。
+
+    用户问「该竞价哪些关键词」「帮我出一套广告关键词」「这个 ASIN 怎么建广告」时用。"""
+    from app.services.insight import jobs, kinds
+    kinds.load()
+    job_id = str(args.get("job_id") or "").strip()
+    if not job_id:
+        comps = args.get("competitors") or ""
+        meta = jobs.create("keyword_strategy", {
+            "mode": "asin" if str(args.get("mode") or "").lower() == "asin" or
+                    len(str(args.get("query") or "").strip()) == 10 and str(args.get("query")).strip().upper().startswith("B0")
+                    else "keyword",
+            "query": str(args.get("query") or ""), "site": str(args.get("marketplace") or "US"),
+            "competitors": comps, "price": args.get("price") or None,
+            "target_acos": args.get("target_acos") or None, "sid": args.get("sid") or None,
+        })
+        job_id = meta["id"]
+    job = await _wait_insight(job_id)
+    status = job.get("status")
+    out: dict[str, Any] = {"job_id": job_id, "status": status, "title": job.get("title"),
+                           "page": "/keywords", "spent_points": job.get("spent")}
+    if status == "done":
+        res = job.get("result") or {}
+        out.update(verdict=job.get("verdict"), facts=res.get("facts"),
+                   report=_limit(job.get("report_md") or "", 14000),
+                   note="完整分组、出价和广告批量表在「关键词策略」页，可导出 Excel。")
+    elif status in ("failed", "cancelled"):
+        out["error"] = job.get("error")
+    else:
+        out["steps"] = job.get("steps")
+        out["note"] = f"还在后台跑。稍后用 job_id={job_id} 再调用本工具取结果，不要重新启动。"
+    return out
+
+
+async def _bi_margin_diagnosis(args: dict[str, Any]) -> Any:
+    """毛利率为什么变了：经营分析数据仓里把本期 vs 上一期的毛利率变化拆到 ASIN。只读、不扣点。"""
+    from app.services.bi import diagnose
+    from app.services.bi import sync as bi_sync
+    if not bi_sync.status()["coverage"].get("rows"):
+        return {"empty": True, "note": "经营分析数据仓还是空的：到「经营分析」页开启自动同步，或领星连接失败（看 connection）。",
+                "connection": bi_sync.status()["connection"]}
+    sids = [int(x) for x in str(args.get("sids") or "").replace("，", ",").split(",") if x.strip().isdigit()] or None
+    res = diagnose.margin_diagnosis(str(args.get("start") or ""), str(args.get("end") or ""), sids,
+                                    top=int(args.get("top") or 8))
+    return _limit(res)
+
+
+async def _launch_check(args: dict[str, Any]) -> Any:
+    """新品值不值得做：按选品 SOP（市场 / 竞争 / 需求 / 利润 / 风险五维 + 红线）评估一个品类，最多等 4 分钟。"""
+    import asyncio
+    import time as _time
+    from app.services.insight import common as C, fetch
+    from app.services.selection import engine, sop
+    job_id = str(args.get("job_id") or "").strip()
+    if not job_id:
+        site = C.site(args.get("marketplace") or "US")
+        keyword = C.keyword(args.get("keyword") or args.get("query"))
+        node, name = str(args.get("node_id") or "").strip(), ""
+        if not node:
+            async with fetch.Session.open() as s:
+                data, err = await s.call("category_search_from_product_name", {"product_name": keyword, "amz_site": site})
+            rows = fetch.lst(data)
+            if not rows:
+                return {"error": f"Sorftime 没找到「{keyword}」对应的类目（{err or '空'}），换个更常见的产品名，或直接给 node_id"}
+            node, name = fetch.text(rows[0].get("node_id")), fetch.text(rows[0].get("category_name"))
+        profile = sop.merge_profile({
+            "price": args.get("price") or None, "purchase_cny": args.get("purchase_cny") or None,
+            "freight": args.get("freight") or None, "target_margin": args.get("target_margin") or None,
+            # 专利检索一次 60 点：对话里默认不查，明确要了再查
+            "patents": bool(args.get("patents")),
+        })
+        meta = engine.create(node_id=node, name=name or keyword, keyword=keyword, site=site, profile=profile)
+        job_id = meta["id"]
+    deadline = _time.monotonic() + _WAIT_S
+    while True:
+        job = engine.get(job_id) or {}
+        if job.get("status") in ("done", "failed", "cancelled") or _time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(2)
+    status = job.get("status")
+    out: dict[str, Any] = {"job_id": job_id, "status": status, "title": job.get("title"), "page": "/tools",
+                           "spent_points": job.get("spent")}
+    if status == "done":
+        from app.services.selection.engine import _facts
+        res = job.get("result") or {}
+        out.update(facts=_facts(res) if res.get("score") else None, report=_limit(job.get("report_md") or "", 12000),
+                   note="完整报告在「分析工具 → 选品分析」，可导出。")
+    elif status in ("failed", "cancelled"):
+        out["error"] = job.get("error")
+    else:
+        out["steps"] = job.get("steps")
+        out["note"] = f"还在后台跑（选品评估约 30~90 点、几分钟）。稍后用 job_id={job_id} 再调用本工具取结果，不要重新启动。"
+    return out
+
+
 async def _lingxing_optimizer(args: dict[str, Any]) -> Any:
     """启动（或续查）一次领星规则引擎运行，就地等一会儿再返回。
 
@@ -633,7 +706,7 @@ async def _lingxing_optimizer(args: dict[str, Any]) -> Any:
     """
     import asyncio
     import time as _time
-    from app.routers import lingxing
+    from app.services import lingxing_console
     from app.services import lingxing_optimizer as lxopt
     run_id = str(args.get("run_id") or "").strip()
     if run_id:
@@ -641,7 +714,7 @@ async def _lingxing_optimizer(args: dict[str, Any]) -> Any:
         if not run:
             return {"error": f"找不到优化运行 {run_id}"}
     else:
-        run = await lingxing.optimizer_run_start(
+        run = await lingxing_console.optimizer_run_start(
             sid=int(args.get("sid") or 0),
             days=int(args.get("days") or 0),
         )
@@ -660,23 +733,23 @@ async def _lingxing_optimizer(args: dict[str, Any]) -> Any:
 
 
 async def _lingxing_operate_tickets(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.operate_tickets(limit=int(args.get("limit") or 50))
+    from app.services import lingxing_console
+    return lingxing_console.list_tickets(int(args.get("limit") or 50))
 
 
 async def _lingxing_operate_enable(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.operate_enable()
+    from app.services import lingxing_console
+    return await lingxing_console.operate_enable()
 
 
 async def _lingxing_operate_disable(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.operate_disable()
+    from app.services import lingxing_console
+    return await lingxing_console.operate_disable()
 
 
 async def _lingxing_datasets(args: dict[str, Any]) -> Any:
-    from app.routers import lingxing
-    return await lingxing.datasets()
+    from app.services import lingxing_console
+    return lingxing_console.datasets()
 
 
 async def _lingxing_read(args: dict[str, Any]) -> Any:
@@ -686,8 +759,8 @@ async def _lingxing_read(args: dict[str, Any]) -> Any:
     取不到原始数据 —— 用户在任务台问一句"UK 站上周哪个词最费钱"，它连数都取不出来。
     数据集清单和每个数据集要哪些参数，用 lingxing_datasets 查。
     """
-    from app.routers import lingxing
-    from app.routers.lingxing import ReadRequest
+    from app.services import lingxing_console
+    from app.services.lingxing_console import ReadRequest
 
     dataset = str(args.get("dataset") or "").strip()
     if not dataset:
@@ -695,7 +768,7 @@ async def _lingxing_read(args: dict[str, Any]) -> Any:
     params = args.get("params") or {}
     if isinstance(params, str):
         params = json.loads(params or "{}")
-    return await lingxing.read(dataset, ReadRequest(params=params, force=bool(args.get("force"))))
+    return await lingxing_console.read(dataset, ReadRequest(params=params, force=bool(args.get("force"))))
 
 
 _OPERATE_FIELDS = {"value": "new_value", "state": "new_state", "reason": "rationale"}
@@ -712,8 +785,8 @@ async def _lingxing_operate(args: dict[str, Any]) -> Any:
     也就是说这个工具不绕过任何一道闸 —— 它只是让 agent 能走完人走的那条路。
     """
     from app.core import hub_settings as _hs
-    from app.routers import lingxing
-    from app.routers.lingxing import ManualTicket
+    from app.services import lingxing_console
+    from app.services.lingxing_console import ManualTicket
     from app.services import lingxing_operate as lxo
 
     # 接口的字段名和这个工具的参数名不一样。以前原样传过去，pydantic 把不认识的
@@ -726,7 +799,7 @@ async def _lingxing_operate(args: dict[str, Any]) -> Any:
         if key not in ManualTicket.model_fields:
             raise ValueError(f"没有这个参数：{k}")
         payload[key] = v
-    ticket = await lingxing.operate_manual(ManualTicket(**payload))
+    ticket = await lingxing_console.operate_manual(ManualTicket(**payload))
     tid = (ticket or {}).get("id") or (ticket or {}).get("ticket_id")
     auto = not bool(_hs.get("lingxing_operate_require_human", True))
     if not (auto and tid):
@@ -833,10 +906,10 @@ TOOLS: tuple[OpsTool, ...] = (
     ), _deep_competitor, long_running=True),
     OpsTool("deep_analysis_history", "tools", "分析工具历史", "读取分析工具板块的历史分析报告。", _obj(), _deep_history),
     OpsTool("deep_generate_report", "tools", "生成分析报告",
-            "跑一项深度分析(关键词竞争/竞品反查/流量诊断)并 AI 合成 Markdown 报告，"
+            "跑一项深度分析(关键词竞争/竞品反查/流量诊断/评论聚类/Listing 改写)，程序取数计算、AI 解读，"
             "保存到「分析工具」板块历史。用户要做这类分析/出报告时用它。", _obj(
-                tool=_str("keyword(关键词竞争) / competitor(竞品反查) / traffic(流量诊断)"),
-                query=_str("关键词(keyword 时) 或 ASIN(competitor/traffic 时)"),
+                tool=_str("keyword(关键词竞争) / competitor(竞品反查) / traffic(流量诊断) / reviews(评论聚类) / listing(Listing 改写)"),
+                query=_str("关键词(keyword 时) 或 ASIN(其余；listing 可逗号分隔多个，最多 5 个)"),
                 country=_str("站点，如 US/UK", default="US")),
             _deep_generate_report, long_running=True),
     OpsTool("deep_traffic_diagnosis", "tools", "流量异动诊断", "调用深度分析工具箱诊断 ASIN 流量异常。", _obj(
@@ -848,6 +921,35 @@ TOOLS: tuple[OpsTool, ...] = (
     OpsTool("skill_tools_list", "skill-hub", "Skill 工具列表", "列出 Skill Tools 板块可运行工具。", _obj(query=_str("搜索词"), category=_str("分类"), limit=_int(default=30)), _skill_tools_list),
     OpsTool("lingxing_status", "lingxing", "领星状态", "读取领星集成开关和后端配置状态。", _obj(), _lingxing_status),
     OpsTool("bi_query", "lingxing", "经营分析查询", "查本地经营分析数据仓（领星产品表现按天入库）：view=overview 给区间总览（本期/上期/每日趋势/按店铺/涨跌贡献最大的 ASIN），view=asin|parent|store 给明细表（可 sort=amount|spend|acos|tacos|cvr|margin|refund_rate|amount_delta，order=asc|desc，q 搜 ASIN/标题）。金额已统一折算币种。比率均为「总和÷总和」。", _obj(view=_str("overview / asin / parent / store", default="overview"), start=_str("YYYY-MM-DD，空=截至昨天近30天"), end=_str("YYYY-MM-DD"), sids=_str("逗号分隔 SID，空=全部"), sort=_str(default="amount"), order=_str(default="desc"), limit=_int(default=50), q=_str("搜索 ASIN/标题")), _bi_query),
+    OpsTool("bi_margin_diagnosis", "lingxing", "毛利率变化拆解",
+            "回答「利润率 / 毛利率为什么降了（或涨了）」：用经营分析数据仓把本期与上一期（等长）的毛利率变化逐 ASIN 拆成"
+            "「单品毛利率效应」和「结构效应」（两者相加正好等于总变化），列出拖累 / 拉动最多的 ASIN 和店铺，"
+            "并给出同期 TACoS、退款率、促销折扣、客单价的变化。只读、不扣点。数字全部程序算，回答时直接引用。",
+            _obj(start=_str("YYYY-MM-DD，空=截至昨天近30天"), end=_str("YYYY-MM-DD"),
+                 sids=_str("逗号分隔 SID，空=全部"), top=_int("列出几个拖累/拉动的 ASIN", default=8)),
+            _bi_margin_diagnosis),
+    OpsTool("keyword_strategy", "playbook", "关键词策略",
+            "回答「该竞价哪些关键词」「帮我出一套广告关键词」：给 ASIN 或种子词，自动判断市场定位（阶段 / 价格段），"
+            "从 Sorftime 反查本品和竞品流量词、拓展词，加上已配的卖家精灵 / 自定义源（如 Helium 10）和店铺真实搜索词，"
+            "程序分成精准核心 / 词组 / 广泛长尾 / 品牌防守 / 竞品品牌词 / 竞品 ASIN 定投，最多 150 个词 + 否定词 + 建议出价 + 广告批量表。"
+            "约扣 6~12 点 Sorftime。最多等 4 分钟，没跑完返回 job_id，带上再调即可。",
+            _obj(query=_str("ASIN 或种子关键词"), mode=_str("asin 或 keyword；不填按 query 自动判断"),
+                 marketplace=_str("站点，如 US/UK/DE/JP", default="US"),
+                 competitors=_str("竞品 ASIN，逗号分隔，最多 3 个；不填自动取首页月销最高的"),
+                 price=_str("售价（站点币种），和 target_acos 一起填才会按利润压出价"),
+                 target_acos=_str("目标 ACoS %"), sid=_int("店铺 SID：用它近 7 天真实搜索词出否定词"),
+                 job_id=_str("续查上一次没跑完的任务；填了就不再启动新任务")),
+            _keyword_strategy, long_running=True),
+    OpsTool("launch_check", "tools", "新品可行性评估",
+            "回答「这个产品值不值得做 / 能不能上」：按选品 SOP 评估产品所在类目的市场、竞争、需求、利润、风险五维和红线，"
+            "给出结论（建议做 / 谨慎 / 不建议）、总分、单件利润、三档月销下的月利润、首批资金和回本月数。"
+            "约扣 30~90 点 Sorftime（专利检索另加 60 点，默认不查）。最多等 4 分钟，没跑完返回 job_id，带上再调即可。",
+            _obj(keyword=_str("产品名 / 品类词，如 yoga mat"), marketplace=_str("站点", default="US"),
+                 node_id=_str("已知类目 node_id 可直接给，跳过类目查找"),
+                 price=_str("计划售价（站点币种），空=主流价格带中位价"), purchase_cny=_str("采购价（人民币/件），空=1688 同款中位价"),
+                 freight=_str("头程（站点币/件）"), target_margin=_str("目标毛利率 %，默认 30"),
+                 patents=_str("传 1 查专利（额外 60 点）"), job_id=_str("续查上一次没跑完的任务")),
+            _launch_check, long_running=True),
     OpsTool("store_inventory", "lingxing", "店铺库存与补货", "读取所有店铺的 FBA 库存：断货 / 快断货 / 冗余 SKU 和补货量估算（日均 = 可售 ÷ 可售天数）。连不上领星时返回最近一次缓存并在 stale 里写明原因。", _obj(sids=_str("逗号分隔 SID，空=全部"), target_days=_int("补到能撑多少天", default=60), warn_days=_int("低于多少天算快断货", default=21)), _store_inventory, long_running=True),
     OpsTool("store_profit", "lingxing", "店铺 ASIN 利润", "读取近 1~7 天按 ASIN 的毛利、毛利率、TACoS（领星利润报表口径），金额按各店币种、不跨币种相加。", _obj(sids=_str("逗号分隔 SID，空=全部"), days=_int("1~7", default=7)), _store_profit, long_running=True),
     OpsTool("lingxing_dashboard", "lingxing", "领星广告大盘", "读取领星广告数据大盘。", _obj(sids=_str("逗号分隔 SID，空=全部"), days=_int(default=7)), _lingxing_dashboard, long_running=True),
@@ -909,7 +1011,7 @@ def _public_tool(tool: OpsTool) -> dict[str, Any]:
         "risk": risk,
         "destructive": risk in ("R2", "R3"),
         "long_running": tool.long_running,
-        "page": board[2],
+        "page": _CARD_PAGE.get(tool.name) or board[2],
     }
 
 
@@ -922,7 +1024,8 @@ _KEEP_LISTED = frozenset({
     "asin_audit_start", "asin_audit_status", "ad_audit_start", "ad_audit_status",
     "lingxing_optimizer", "lingxing_read", "lingxing_datasets", "lingxing_dashboard",
     "lingxing_operate", "lingxing_operate_tickets", "lingxing_operate_disable",
-    "bi_query", "store_inventory", "store_profit", "deep_keyword_competition",
+    "bi_query", "bi_margin_diagnosis", "keyword_strategy", "launch_check",
+    "store_inventory", "store_profit", "deep_keyword_competition",
     "deep_competitor_lookup", "deep_traffic_diagnosis", "skill_tools_list",
 })
 
@@ -1016,7 +1119,7 @@ def _describe(name: str) -> tuple[str, str, str] | None:
         return cap.title, cap.board, cap.page
     tool = _TOOL_BY_NAME.get(name)
     if tool is not None:
-        return tool.title, tool.module, table.BOARDS.get(tool.module, ("", "", ""))[2]
+        return tool.title, tool.module, _CARD_PAGE.get(name) or table.BOARDS.get(tool.module, ("", "", ""))[2]
     return None
 
 
@@ -1075,7 +1178,7 @@ async def _execute(name: str, args: dict[str, Any], principal: dict[str, Any]) -
     except InvokeError as exc:
         return {"ok": False, "error": exc.code, "status_code": exc.status,
                 "detail": _jsonable(exc.detail), "tool": name}
-    except HTTPException as exc:
+    except ServiceError as exc:
         return {"ok": False, "error": "http_error", "status_code": exc.status_code,
                 "detail": exc.detail, "tool": name}
     except Exception as exc:  # noqa: BLE001 —— 一个工具坏了不能带崩这一轮对话
@@ -1101,8 +1204,10 @@ async def _execute(name: str, args: dict[str, Any], principal: dict[str, Any]) -
 
 
 #: 老工具挂的模块是权限用的，和数据所属板块不是一回事
-_CARD_BOARD = {"bi_query": "bi", "store_inventory": "store_insights", "store_profit": "store_insights"}
-_CARD_PAGE = {"bi_query": "/bi", "store_inventory": "/store", "store_profit": "/store"}
+_CARD_BOARD = {"bi_query": "bi", "bi_margin_diagnosis": "bi", "store_inventory": "store_insights",
+               "store_profit": "store_insights", "keyword_strategy": "playbook", "launch_check": "selection"}
+_CARD_PAGE = {"bi_query": "/bi", "bi_margin_diagnosis": "/bi", "store_inventory": "/store", "store_profit": "/store",
+              "keyword_strategy": "/keywords", "launch_check": "/tools"}
 
 
 def _audit(name: str, risk: str, ctx_mode: str, principal: dict[str, Any], res: dict[str, Any]) -> None:

@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import Icon from "./Icon";
-import { openSettings } from "./SettingsDialog";
+import { openSettings } from "../lib/settingsNav";
 import { THEMES, themeLabel } from "../lib/themes";
+import BrandLogo from "./BrandLogo";
 
 /**
  * 侧栏左下角的账户区 + 向上弹出的设置菜单。
@@ -93,7 +94,7 @@ export default function AccountMenu(props: AccountMenuProps) {
           {themesOpen ? (
             <>
               <button className="sb-menu-item sb-menu-back" onClick={() => setThemesOpen(false)}>
-                <i className="sb-menu-ic">‹</i><span>主题</span>
+                <i className="sb-menu-ic"><Icon name="chev-left" size={15} /></i><span>主题</span>
               </button>
               <div className="sb-menu-sep" />
               <div className="sb-menu-themes scroll-thin">
@@ -106,7 +107,7 @@ export default function AccountMenu(props: AccountMenuProps) {
                     <span className="theme-picker-dot" style={{ background: t.accent }} />
                     <span className="theme-picker-icon">{t.icon}</span>
                     <span className="sb-menu-label">{t.name}</span>
-                    {t.id === theme && <span className="sb-menu-tail">✓</span>}
+                    {t.id === theme && <span className="sb-menu-tail"><Icon name="check" size={14} /></span>}
                   </button>
                 ))}
               </div>
@@ -116,7 +117,7 @@ export default function AccountMenu(props: AccountMenuProps) {
               <button className="sb-menu-item" onClick={() => setThemesOpen(true)}>
                 <i className="sb-menu-ic"><Icon name="theme" size={15} /></i>
                 <span className="sb-menu-label">主题</span>
-                <span className="sb-menu-tail">{themeLabel(theme)} ›</span>
+                <span className="sb-menu-tail">{THEMES.find((t) => t.id === theme)?.name ?? themeLabel(theme)}<Icon name="chev-right" size={14} /></span>
               </button>
               {/* 直接落到外观区。**开对话框而不是跳页**：改字号是"顺手调一下"，
                   不该把人从当前工作里赶出去；而且只 navigate 到设置首页的话，
@@ -129,7 +130,7 @@ export default function AccountMenu(props: AccountMenuProps) {
               <button className="sb-menu-item" onClick={run(onToggleShell)}>
                 <i className="sb-menu-ic"><Icon name="layout" size={15} /></i>
                 <span className="sb-menu-label">布局</span>
-                <span className="sb-menu-tail">{isConsoleShell ? "任务台" : "经典"} ⇄</span>
+                <span className="sb-menu-tail">{isConsoleShell ? "任务台" : "经典"}<Icon name="swap" size={14} /></span>
               </button>
               {isAdmin && (
                 <button className="sb-menu-item" onClick={run(() => openSettings())}>
@@ -181,7 +182,7 @@ export default function AccountMenu(props: AccountMenuProps) {
         {/* 头像位放 Ivyea logo 而不是姓名首字母：这个位置**点不出上传头像**，
             那就不该摆一个看起来可以换、其实换不了的占位符。 */}
         <span className="sb-acct-avatar">
-          <img src="/ivyea-logo.png" alt="Ivyea" />
+          <BrandLogo alt="Ivyea" />
           {hasUpdate && <span className="sb-acct-dot" aria-label="发现新版本" />}
         </span>
         <span className="sb-acct-text">

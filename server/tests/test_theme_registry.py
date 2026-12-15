@@ -33,10 +33,21 @@ _TS = _CLIENT / "src" / "lib" / "themes.ts"
 _TOKEN_FILES = [
     _CLIENT / "src" / "styles" / "mendao-tokens.css",   # 门道 + 静谧
     _CLIENT / "src" / "styles" / "lucent-tokens.css",   # 琉璃
+    _CLIENT / "src" / "styles" / "zhumo-tokens.css",    # 朱墨（常春藤家族）—— 放在 lucent 之后，覆盖家族的通道值
 ]
 
 # 选择器里的主题名：`[data-theme=light]` 和 `[data-theme="mendao-light"]` 都要认
 _SEL = re.compile(r"\[data-theme=\"?([\w-]+)\"?\]")
+# 主题家族：`[data-family="ivy"]` 等于点名了注册表里 family: "ivy" 的每一套
+_FAM = re.compile(r"\[data-family=\"?([\w-]+)\"?\]")
+
+
+def _families() -> dict[str, list[str]]:
+    out: dict[str, list[str]] = {}
+    for tid, fields in _ts_themes().items():
+        if fields.get("family"):
+            out.setdefault(fields["family"], []).append(tid)
+    return out
 
 
 def _collect(text: str, into: dict[str, dict[str, str]]) -> None:
@@ -58,6 +69,10 @@ def _collect(text: str, into: dict[str, dict[str, str]]) -> None:
         if not decls:
             continue
         names = _SEL.findall(sel)
+        for fam in _FAM.findall(sel):
+            members = _families().get(fam)
+            assert members, f"CSS 里用了主题家族 {fam!r}，但 lib/themes.ts 里没有主题标 family: \"{fam}\""
+            names += members
         if ":root" in sel and not names:
             names = ["*"]          # `*` = 所有主题共享的底
         for n in names:
@@ -210,5 +225,201 @@ def test_migration_only_runs_once():
     set_v = body.index("MIGRATION_KEY, MIGRATION")
     set_theme = body.index("THEME_KEY, DEFAULT_THEME")
     assert set_v < set_theme, "必须先写迁移版本号，再改主题"
-    # v4（常春藤）只迁停在上一个默认值（琉璃·浅）上的人；手动挑过别的主题的不碰。
-    assert 'current !== "lucent-light"' in body, "只该迁移停在上一个默认主题上的用户"
+    # 只迁停在历届默认值上的人（PREVIOUS_DEFAULTS 白名单）；手动挑过别的主题的不碰。
+    assert "PREVIOUS_DEFAULTS.includes(current)" in body, "只该迁移停在上一个默认主题上的用户"
+    prev = re.search(r"const PREVIOUS_DEFAULTS = \[([^\]]*)\]", src)
+    assert prev, "缺 PREVIOUS_DEFAULTS"
+    ids = re.findall(r'"([^"]+)"', prev.group(1))
+    default = re.search(r'export const DEFAULT_THEME = "([^"]+)"', src).group(1)
+    assert default not in ids, "新默认不能在「要换走的旧默认」里"
+    assert "ivy-white" in ids, "上一个默认（常春藤·白）要在白名单里"
+
+
+def test_family_rules_do_not_name_member_themes():
+    """家族共用的规则只许写 `[data-family=…]`，不许把成员主题的 id 逐个列进选择器。
+
+    常春藤精装层曾把两个 id 写死在近 300 条选择器里，加第三套同家族主题就得逐条改；
+    调色板块（`--lc-c-*` 这些变量）按主题点名是对的，规则不行。
+    """
+    fams = _families()
+    styles = _CLIENT / "src" / "styles"
+    bad = []
+    for f in sorted(styles.glob("*.css")):
+        text = re.sub(r"/\*.*?\*/", "", f.read_text(encoding="utf-8"), flags=re.S)
+        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text, re.S):
+            sel, body = m.group(1), m.group(2)
+            named = set(_SEL.findall(sel))
+            # 只点名一套 = 那一套自己的特例（常春藤·白的纯白底），是对的；同一家族点名两套以上 = 在手抄家族
+            listing = any(len(named & set(ids)) >= 2 for ids in fams.values())
+            only_vars = all(d.strip().startswith("--") for d in body.split(";") if d.strip())
+            if listing and not only_vars:
+                bad.append(f"{f.name}: {sel.strip()[:80]}")
+    assert not bad, "这些规则把家族成员的 id 写进了选择器，改成 [data-family=…]：\n" + "\n".join(bad[:20])
+
+
+_LITERAL = re.compile(r"#[0-9a-fA-F]{3,8}\b|\b\d{1,3}\s+\d{1,3}\s+\d{1,3}\b|rgba?\(\s*\d")
+# 代码高亮的几种颜色与主题色相无关，家族成员共用
+_SHARED_OK = ("--lc-c-syn-",)
+
+
+def _chromatic(value: str) -> bool:
+    for h in re.findall(r"#([0-9a-fA-F]{6})\b", value):
+        r, g, b = (int(h[i:i + 2], 16) for i in (0, 2, 4))
+        if max(r, g, b) - min(r, g, b) > 12:
+            return True
+    for r, g, b in re.findall(r"\b(\d{1,3})[\s,]+(\d{1,3})[\s,]+(\d{1,3})\b", value):
+        if max(int(r), int(g), int(b)) - min(int(r), int(g), int(b)) > 12:
+            return True
+    return False
+
+
+def test_family_member_with_own_palette_overrides_every_tinted_token():
+    """家族成员如果换了主色（朱墨之于常春藤），家族块里每个写死成「带色相」颜色的变量都要自己再定义一遍。
+
+    漏一个就透出原家族的颜色：朱墨刚做出来时热力图、侧栏发丝线、登录页、/agents 的中性阶都还是绿的。
+    """
+    fams = _families()
+    ts = _ts_themes()
+    styles = _CLIENT / "src" / "styles"
+    family_vars: dict[str, dict[str, str]] = {}
+    own_vars: dict[str, set[str]] = {}
+    for f in sorted(styles.glob("*.css")):
+        text = re.sub(r"/\*.*?\*/", "", f.read_text(encoding="utf-8"), flags=re.S)
+        for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text, re.S):
+            sel = m.group(1).strip().splitlines()[-1].strip()
+            decls = {k.strip(): v.strip() for k, v in re.findall(r"(--[\w-]+)\s*:\s*([^;]+)", m.group(2))}
+            if not decls:
+                continue
+            fam = re.fullmatch(r"(?::root|html)?\[data-family=\"?([\w-]+)\"?\]", sel)
+            if fam:
+                family_vars.setdefault(fam.group(1), {}).update(decls)
+                continue
+            for part in sel.split(","):
+                own = re.fullmatch(r"\s*(?::root|html)?\[data-theme=\"?([\w-]+)\"?\]\s*", part)
+                if own:
+                    own_vars.setdefault(own.group(1), set()).update(decls)
+    problems = []
+    for fam, members in fams.items():
+        base = family_vars.get(fam, {})
+        base_acc = (ts[members[0]].get("accent") or "").lower()
+        tinted = {k for k, v in base.items() if _LITERAL.search(v) and _chromatic(v) and not k.startswith(_SHARED_OK)}
+        for tid in members:
+            if (ts[tid].get("accent") or "").lower() == base_acc:
+                continue            # 和家族同一主色：沿用家族的颜色就是对的
+            missing = sorted(tinted - own_vars.get(tid, set()))
+            if missing:
+                problems.append(f"{tid} 没覆盖：{', '.join(missing)}")
+    assert not problems, "\n".join(problems)
+
+
+# ── 家族之间互不借用（2026-12-09：朱墨从常春藤里拆出来自成一家）─────────────────
+
+_STYLES = _CLIENT / "src" / "styles"
+
+
+def _rules(path: Path):
+    text = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.S)
+    # 去掉 @media 外壳，只留里面的规则
+    text = re.sub(r"@media[^{]*\{", "", text)
+    for m in re.finditer(r"([^{}]+)\{([^{}]*)\}", text, re.S):
+        yield m.group(1).strip(), m.group(2)
+
+
+def _top_level_parts(sel: str) -> list[str]:
+    """按顶层逗号拆选择器列表（:is(a, b) 里的逗号不算）。"""
+    parts, depth, cur = [], 0, ""
+    for ch in sel:
+        depth += ch == "("
+        depth -= ch == ")"
+        if ch == "," and depth == 0:
+            parts.append(cur)
+            cur = ""
+        else:
+            cur += ch
+    return [p.strip() for p in parts + [cur] if p.strip()]
+
+
+def test_every_family_has_its_own_rules():
+    """themes.ts 里出现的每个家族都要有自己的外观规则（`[data-family="x"]`）。
+
+    朱墨曾经是「常春藤家族的一套调色板」，维护者看了说其他页面感觉不到变化：家族没有自己的规则，
+    长相就全是别人的。
+    """
+    named = set()
+    for f in _STYLES.glob("*.css"):
+        named |= set(_FAM.findall(f.read_text(encoding="utf-8")))
+    missing = sorted(set(_families()) - named)
+    assert not missing, f"这些家族没有任何 [data-family=…] 规则：{missing}"
+
+
+def test_zhumo_skin_is_scoped_and_independent():
+    """朱墨的外观层：每条规则都只认 [data-family="zhumo"]，且不读常春藤精装层的变量（--rf-*）。"""
+    unscoped, borrowed = [], []
+    for f in ("zhumo-skin.css", "zhumo-tokens.css"):
+        for sel, body in _rules(_STYLES / f):
+            if sel.startswith("@"):
+                continue
+            for part in _top_level_parts(sel):
+                if 'data-family="zhumo"' not in part and 'data-theme="zhumo-light"' not in part:
+                    unscoped.append(f"{f}: {part[:80]}")
+            if re.search(r"var\(--rf-", body):
+                borrowed.append(f"{f}: {sel[:60]}")
+    assert not unscoped, "朱墨的规则漏了作用域（会改到别的主题）：\n" + "\n".join(unscoped[:20])
+    assert not borrowed, "朱墨读了常春藤精装层的变量（应该用自己的 --zm-* / 通用 --x-*）：\n" + "\n".join(borrowed[:20])
+
+
+@pytest.mark.parametrize("name", ["quota.css", "fab-accessories.css", "browser-tabs.css"])
+def test_shared_components_do_not_read_family_private_tokens(name):
+    """通用组件只认通用令牌（--x-*，含 --x-data / --x-data-2 / --x-hatch / --x-solid），
+    不许读某个主题家族的私有变量：读了就等于组件知道「有个叫朱墨 / 常春藤的主题」。"""
+    text = re.sub(r"/\*.*?\*/", "", (_STYLES / name).read_text(encoding="utf-8"), flags=re.S)
+    bad = sorted(set(re.findall(r"var\((--(?:rf|zm)-[\w-]+)", text)))
+    assert not bad, f"{name} 读了家族私有变量：{bad}"
+
+
+def test_table_headers_are_never_transparent():
+    """表头首列横向吸附、整行纵向吸顶：哪条规则把 thead th 的底色设成透明，横滑时滑过去的表头字就会
+    叠在冻结的那一列上（2026-12-10 朱墨「明细」表叠字，ADR-0069）。"""
+    bad = []
+    for f in sorted(_STYLES.glob("*.css")):
+        for sel, body in _rules(f):
+            # 只看落到 th 上的规则（thead 自身透明无妨，格子有自己的底色）
+            if not re.search(r"thead[^,{]*\bth\b", sel):
+                continue
+            if re.search(r"background(?:-color)?\s*:\s*(?:transparent|none)\b", body):
+                bad.append(f"{f.name}: {sel[:90]}")
+    assert not bad, "表头背景被设成透明：\n" + "\n".join(bad)
+
+
+def test_selected_browser_tab_differs_from_strip():
+    """浏览器式标签：选中那张（--bt-page）和标签条（--bt-strip）同色，就只剩边线和两只「脚」——
+    看上去是两条小竖线（2026-12-10 朱墨，ADR-0069）。同一条规则里两个都设时不许相同。
+    只管主题家族自己的规则：默认规则里两者都是页头原来的底色（ADR-0071，其它主题不改颜色），选中那张靠边线、投影和脚区分。"""
+    bad = []
+    for f in sorted(_STYLES.glob("*.css")):
+        for sel, body in _rules(f):
+            if not sel.startswith("html[data-family="):
+                continue
+            page = re.search(r"--bt-page\s*:\s*([^;]+);", body)
+            strip = re.search(r"--bt-strip\s*:\s*([^;]+);", body)
+            if page and strip and page.group(1).strip() == strip.group(1).strip():
+                bad.append(f"{f.name}: {sel[:90]}")
+    assert not bad, "--bt-page 和 --bt-strip 一样：\n" + "\n".join(bad)
+
+
+
+def test_tab_strip_color_only_in_zhumo():
+    """浏览器式标签全主题都有（居中 + 圆角脚），但**灰底标签条只有朱墨**：做朱墨时错写成全主题，常春藤等主题的页头
+    变成灰色（2026-12-10 用户：「颜色恢复就行」，ADR-0071）。给 .dsx-head.has-tabs 设底色的规则必须挂在朱墨下，
+    默认的 --bt-strip 不许往页头底色里掺墨。"""
+    bad = []
+    for sel, body in _rules(_STYLES / "browser-tabs.css"):
+        if not re.search(r"\.dsx-head\.has-tabs\s*$", sel.split(",")[-1].strip()):
+            continue
+        sets_bg = re.search(r"(?<![-\w])background(?:-color)?\s*:(?!\s*none)", body)
+        if sets_bg and not sel.startswith('html[data-family="zhumo"]'):
+            bad.append(f"底色没挂朱墨：{sel[:80]}")
+        strip = re.search(r"--bt-strip\s*:\s*([^;]+);", body)
+        if strip and "--x-ink" in strip.group(1) and not sel.startswith('html[data-family="zhumo"]'):
+            bad.append(f"默认标签条掺了墨：{strip.group(1).strip()}")
+    assert not bad, "\n".join(bad)

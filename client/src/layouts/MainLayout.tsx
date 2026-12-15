@@ -1,15 +1,17 @@
-import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
+import { Suspense, useEffect, useRef, useState, type CSSProperties, type ReactElement } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
+import { lazyRetry } from "../lib/lazyRetry";
 import { api, logout } from "../api/client";
 import { useAuth } from "../App";
 import { resetBodyScrollLock } from "../lib/scrollLock";
 // Lazy-loaded boards stay mounted while work is in progress.
 // (market/playbook/tools/imagegen), but their code is split into its own chunk
 // and only fetched on first visit — keeps the initial bundle small.
-const Market = lazy(() => import("../pages/workbench/Market"));
-const Playbook = lazy(() => import("../pages/workbench/Playbook"));
-const Tools = lazy(() => import("../pages/workbench/Tools"));
-const ImageGen = lazy(() => import("../pages/workbench/ImageGen"));
+const Market = lazyRetry(() => import("../pages/workbench/Market"));
+const Playbook = lazyRetry(() => import("../pages/workbench/Playbook"));
+const Tools = lazyRetry(() => import("../pages/workbench/Tools"));
+const KeywordStrategy = lazyRetry(() => import("../pages/workbench/KeywordStrategy"));
+const ImageGen = lazyRetry(() => import("../pages/workbench/ImageGen"));
 
 function BoardFallback() {
   return <div style={{ padding: 40, textAlign: "center", color: "var(--t3)", fontSize: 13 }}>加载中…</div>;
@@ -17,6 +19,10 @@ function BoardFallback() {
 import ManualModal from "../components/ManualModal";
 import UpdateModal from "../components/UpdateModal";
 import Tour from "../components/Tour";
+import { getServerVersion } from "../api/settings";
+import { getUpdateInfo } from "../api/setup";
+import { FabAccessoryHost } from "../lib/fabAccessories";
+import { TopbarSlotHost } from "../lib/uiSlots";
 import ModernWorkbenchEffects from "../components/ui-modern/ModernWorkbenchEffects";
 import { TOURS, hasTour } from "../lib/tours";
 
@@ -26,6 +32,7 @@ import { TOURS, hasTour } from "../lib/tours";
 // and is still there (and lands in history) when you come back. Same technique
 const KEEP_ALIVE_BOARDS: Record<string, () => ReactElement> = {
   "/market": () => <Market />,
+  "/keywords": () => <KeywordStrategy />,
   "/playbook": () => <Playbook />,
   "/tools": () => <Tools />,
   "/imagegen": () => <ImageGen />,
@@ -71,6 +78,7 @@ const NAV: NavSection[] = [
       { to: "/automation", icon: "◷", label: "自动化", admin: true, key: "automation" },
       { to: "/inbox", icon: "✉", label: "收件箱与买家来信", admin: true, key: "inbox" },
       { to: "/market", icon: "◈", label: "市场调研" },
+      { to: "/keywords", icon: "⌕", label: "关键词策略" },
       { to: "/skill-hub", icon: "✦", label: "Skill 中心", admin: true, key: "skill-hub" },
     ],
   },
@@ -102,6 +110,8 @@ const NAV: NavSection[] = [
 const PATH_LABEL: Record<string, string> = {
   "/": "~/首页",
   "/connections": "~/我的连接",
+  "/keywords": "~/关键词策略",
+  "/audit": "~/审计日志",
   "/developer": "~/开发者 API",
   "/tools": "~/分析工具",
   "/lingxing": "~/领星ERP",
@@ -285,10 +295,9 @@ export default function MainLayout() {
 
   useEffect(() => {
     let alive = true;
-    fetch("/api/health", { credentials: "include" })
-      .then((r) => r.ok ? r.json() : null)
-      .then((data) => {
-        if (alive && data?.version) setAppVersion(String(data.version));
+    getServerVersion()
+      .then((version) => {
+        if (alive && version) setAppVersion(version);
       })
       .catch(() => void 0);
     return () => { alive = false; };
@@ -299,7 +308,7 @@ export default function MainLayout() {
     let alive = true;
     const checkUpdate = async () => {
       try {
-        const { data } = await api.get<UpdateInfo>("/setup/update-info", { timeout: 8000 });
+        const data = await getUpdateInfo(8000);
         if (!alive) return;
         setUpdateInfo(data);
         if (data.current) setAppVersion(data.current);
@@ -488,6 +497,7 @@ export default function MainLayout() {
       {/* MAIN */}
       <div className="main">
         <div className="topbar">
+          <TopbarSlotHost />
           {isMobile && <button className="tbtn" onClick={() => setMobileMenu(!mobileMenu)} style={{ marginRight: 4 }}>☰</button>}
           <div className="tb-path">
             <b>{path}</b>
@@ -569,6 +579,7 @@ export default function MainLayout() {
             )}
         </div>
       </div>
+      {isAdmin && <FabAccessoryHost ctx={{ isAdmin, permissions }} />}
       {manualOpen && <ManualModal onClose={() => setManualOpen(false)} />}
       {updating && <UpdateModal currentVersion={appVersion} onClose={() => setUpdating(false)} />}
       {tourOn && canTour && (

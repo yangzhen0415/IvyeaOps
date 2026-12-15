@@ -22,11 +22,14 @@ import { Button, Card, EmptyState, MetaItem, Notice, PageHeader, Pill, Segmented
 type Filter = "all" | "todo" | InboxKind;
 
 const KIND_ZH: Record<InboxKind, string> = {
-  approval: "审批", ticket: "工单", connection: "连接", alert: "异动", schedule: "定时任务", mail: "买家来信",
+  approval: "审批", ticket: "工单", connection: "连接", alert: "异动", schedule: "定时任务", mail: "买家来信", quota: "AI 额度",
 };
 const KIND_ICON: Record<InboxKind, string> = {
-  approval: "approval", ticket: "todo", connection: "lingxing", alert: "bell", schedule: "schedule", mail: "mail",
+  approval: "approval", ticket: "todo", connection: "lingxing", alert: "bell", schedule: "schedule", mail: "mail", quota: "gauge",
 };
+
+/** 看起来像机器原文的报错：HTTP 状态行、JSON、Python 异常。 */
+const RAW_ERR = /^(HTTP \d{3}\b|\{|\[|Traceback|[A-Z][A-Za-z]+Error\b)/;
 
 function announce() {
   window.dispatchEvent(new CustomEvent(INBOX_CHANGED_EVENT));
@@ -129,7 +132,10 @@ export default function Inbox() {
             <span className="ibx-title">{it.title}</span>
             {it.level === "crit" && <Pill tone="bad">紧急</Pill>}
           </span>
-          {it.body && <span className="ibx-body">{bodyParts(it.body)}</span>}
+          {it.body && (RAW_ERR.test(it.body)
+            // 原始报错（HTTP 400: {"error":…}）：一行等宽浅色，悬停看全文 —— 不让一串 JSON 抢标题的戏
+            ? <span className="ibx-body rf-err-line" title={it.body}>{it.body}</span>
+            : <span className="ibx-body">{bodyParts(it.body)}</span>)}
         </span>
         <span className="ibx-side">
           <span className="ibx-when dsx-num">{fmtWhen(it.ts)}</span>
@@ -178,6 +184,8 @@ export default function Inbox() {
               ? [{ value: "mail" as Filter, label: "买家来信", count: counts.mail }] : []),
             ...(role === "admin" || permissions.includes("dashboard") ? [{ value: "alert" as Filter, label: "异动", count: counts.alert }] : []),
             ...(role === "admin" ? [{ value: "schedule" as Filter, label: "定时任务", count: counts.schedule }] : []),
+            ...(role === "admin" && (data?.items || []).some((it) => it.kind === "quota")
+              ? [{ value: "quota" as Filter, label: "AI 额度", count: counts.quota }] : []),
           ]} />
         }
       />

@@ -62,7 +62,8 @@ def run() -> None:
     try:
         if hs.load().get(FLAG):
             return
-        c = {**hs.legacy(), **hs.load()}
+        c = {**hs.legacy(), **{k: v for k, v in hs.load().items()
+                              if k not in hs.RETIRED or v not in (None, "")}}
         new = plan(c)
         hs.save({**new, FLAG: True})
         if new:

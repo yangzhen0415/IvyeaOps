@@ -76,6 +76,36 @@ def _pick(row: Dict[str, Any], *keys: str) -> Optional[float]:
     return None
 
 
+# ── 「全部已接的」──────────────────────────────────────────────────────────
+#
+# 各报告页「数据源」下拉的第一项（2026-12-10，ADR-0072）：默认那家出报告，其余已接的每家按统一口径取一遍核心指标，
+# 程序比对。选了某一家 = 只用那一家、不做交叉验证。选品、关键词策略在后端认这个值；市场调研 / 打法推荐在页面上把它
+# 展开成 cross_sources（那两页的后端本来就收 cross_sources）。
+
+ALL = "all"
+ALL_LABEL = "全部已接的"
+
+
+def is_all(value: Any) -> bool:
+    return str(value or "").strip().lower() == ALL
+
+
+def all_ids(mode: str = "keyword", surface: str = "market", first_label: str = "") -> List[str]:
+    """「全部已接的」这次要比对哪几家：这个板块已配好、这个模式下能出可比数的全部。
+
+    first_label：主数据源的名字，同名那家排第一（选品 / 关键词策略的数据源 id 和这里不是一套 —— 那边叫 helium10，
+    这里是 custom:helium10 —— 按名字对上，不按 id 写特例）。"""
+    rows = [s for s in configured(surface) if mode in s.get("modes", ["keyword", "asin"])]
+    if first_label:
+        rows.sort(key=lambda s: s.get("label") != first_label)
+    return [s["id"] for s in rows]
+
+
+def all_note(n: int) -> str:
+    """「全部已接的」用不了时给用户的原因（凑不够两家没法比）。"""
+    return "" if n >= 2 else f"能核对数字的数据源只接了 {n} 家，接两家以上才能交叉验证"
+
+
 # ── 哪些源配好了 ─────────────────────────────────────────────────────────────
 
 def configured(surface: str = "market") -> List[Dict[str, str]]:
@@ -136,6 +166,8 @@ async def _sorftime_keyword(query: str, marketplace: str) -> Dict[str, Any]:
     metrics = {
         "search_volume": _pick(row, "monthly_search_volume", "月搜索量", "searchVolume"),
         "cpc": _pick(row, "recommended_cpc_bid", "推荐cpc竞价", "cpc"),
+        # 2026-12 起 Sorftime 的关键词详情不再给搜索结果竞品数：取不到就是 None，交叉验证会显示「只有一家」，
+        # 不拿别的数顶替（口径不同的数放在一起比只会误导）。
         "competitors": _pick(row, "search_result_competitor_count", "搜索结果竞品数量"),
         "total_sales": _num(summary.get("total_sales")),
         "avg_price": _num(summary.get("avg_price")),
@@ -327,6 +359,45 @@ def to_markdown(result: Dict[str, Any]) -> str:
         lines.append(f"\n> {s['label']} 这次没取到数据：{str(s['error'])[:120]}")
     lines.append("\n> 各家的统计口径和更新时间不同，10% 以内的出入属正常。")
     return "\n".join(lines) + "\n\n---\n\n"
+
+
+_LEVEL_TONE = {"agree": "good", "differ": "warn", "diverge": "bad", "single": None}
+
+
+def to_html(result: Dict[str, Any], title: str = "多源交叉验证", n: str = "") -> str:
+    """下载 HTML 里的交叉验证区块：和 to_markdown 同一份内容，一致性列着色。"""
+    from app.services.insight import html_kit as k
+
+    sources = result["sources"]
+    rows = []
+    for row in result["rows"]:
+        if row["level"] == "none":
+            continue
+        verdict = LEVEL_ZH[row["level"]]
+        gap = _gap_text(row)
+        if gap:
+            verdict += f"（{gap}）"
+        if row.get("outlier"):
+            verdict += f"，{label_of(row['outlier'])} 偏离最大"
+        rows.append([row["label"]] + [_fmt(row["values"].get(s["id"]), row["key"]) for s in sources]
+                    + [k.Cell(verdict, _LEVEL_TONE.get(row["level"]))])
+    c = result["counts"]
+    if result["compared"]:
+        parts = [f"{c['agree']} 项一致"] + ([f"{c['differ']} 项有出入"] if c["differ"] else []) \
+            + ([f"{c['diverge']} 项差异大"] if c["diverge"] else [])
+        summary = f"能对上的 {result['compared']} 项里，" + "、".join(parts) + "。"
+    else:
+        summary = "各家能对上的指标不足两家，这次没法交叉比对。"
+    tail = [f"{s['label']} 这次没取到数据：{str(s['error'])[:120]}" for s in sources if s.get("error")]
+    tail.append("各家的统计口径和更新时间不同，10% 以内的出入属正常。")
+    return k.section(
+        title,
+        k.table(["指标"] + [s["label"] for s in sources] + ["一致性"], rows,
+                num_cols=tuple(range(1, len(sources) + 1))),
+        k.note(summary, "bad" if c.get("diverge") else None),
+        k.bullets(tail),
+        n=n, desc=f"同一组核心指标，{len(sources)} 家数据源各取一遍，程序直接比对（不经过 AI）。",
+    )
 
 
 def prompt_block(result: Dict[str, Any], primary_label: str) -> str:

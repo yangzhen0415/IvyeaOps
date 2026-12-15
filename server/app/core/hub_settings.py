@@ -9,6 +9,20 @@ import json
 from pathlib import Path
 from typing import Any, Dict
 
+#: 下线的键。值原样留在配置文件里（回退版本还读得到），但不再进默认值、不给界面、不收写入。
+#: 只有 core/settings_migrate 会读它们，把还在用的账号搬到新槽。
+RETIRED: Dict[str, Any] = {
+    "apimart_key": "", "apimart_base": "", "text_ai_providers": "", "vision_ai_providers": "",
+    "deepseek_api_key": "", "openai_api_key": "", "dashboard_url": "",
+    "assistant_provider": "", "assistant_model": "", "assistant_vision_model": "", "assistant_api_key": "", "assistant_base_url": "",
+    "hermes_provider": "", "hermes_model": "", "hermes_api_key": "", "hermes_base_url": "",
+    "hermes_fallback_provider": "", "hermes_fallback_model": "", "hermes_fallback_api_key": "", "hermes_fallback_base_url": "",
+    # 2026-12-10 下线：审计单独指定执行器。界面上从来没有这一项，存量值全是早年迁移脚本写的
+    # （hermes → ivyea-agent），不是用户选的；留着它，换了全局智能体审计也还跑在老的那家上。
+    # 现在审计「自动」一律跟随全局智能体；没换过全局的老装机全局就是 IvyeaAgent，行为不变。
+    "audit_default_runner": "",
+}
+
 _DEFAULTS: Dict[str, Any] = {
     "ruiguan_token": "",
     "imgflow_url": "http://127.0.0.1:3001",
@@ -143,6 +157,12 @@ _DEFAULTS: Dict[str, Any] = {
     "lingxing_openapi_host": "https://openapi.lingxing.com",
     "lingxing_openapi_appid": "",
     "lingxing_openapi_secret": "",
+    # 额外的领星账号（多家公司 / 多个品牌，见 services/store_accounts）。JSON 数组，
+    # 其中 secret 字段由 store_accounts 自己加密（这个键名不命中 secret 关键词）。
+    # 默认空 = 老装机升级后只有主账号，行为一字不变。
+    "lingxing_accounts": "",
+    "lingxing_accounts_retired": "",   # 删过的账号编号（号段只增不复用）
+    "lingxing_primary_name": "",       # 主账号在多账号界面里显示的名字，空 = 「主账号」
     "lingxing_openapi_min_interval_ms": 340,  # conservative pacing (~3/s) to avoid bans
     # MCP backbone (optional — AI-native tools for the analysis agent once an
     # X-Mcp-Key is generated in 领星后台).
@@ -168,11 +188,12 @@ _DEFAULTS: Dict[str, Any] = {
     # Heterogeneous triple review: provider per persona (data-rigour / devil's-
     # advocate / business-balance). Missing provider falls back to the default
     # embedded text chain.
-    "lingxing_review_providers": "ivyea-agent,deepseek,assistant",
+    # global = 跟随全局智能体（系统配置 → 智能体）；也可填某家智能体 id 或 custom:<id>
+    "lingxing_review_providers": "global,global,global",
     # Model for the weekly advisory analysis (自动化建议). Same provider space as
     # review (ivyea-agent/deepseek/assistant/hermes/claude/codex/custom:<id>);
     # empty/unavailable falls back to the default embedded text chain.
-    "lingxing_analysis_provider": "ivyea-agent",
+    "lingxing_analysis_provider": "global",
     # Custom review/analysis model slots: JSON list of
     # {"id","label","base_url","api_key","model"} (OpenAI-compatible). Reference
     # in lingxing_review_providers as "custom:<id>". CLI agents
@@ -209,6 +230,13 @@ _DEFAULTS: Dict[str, Any] = {
     "lingxing_max_ops_per_run": 10,       # max write ops a single automation run may propose
     "lingxing_max_change_pct": 20,        # max +/- % change a single op may make (bid/budget)
     # Weekly advisory automation (P2 — analyse + recommend, never writes).
+    # 数据源金丝雀：每周用自己监控的词/ASIN/类目真调一遍 Sorftime，检查我们解析得出该有的字段。
+    # 每次约 30 点，所以默认关；接口清单比对（不花点）不受它控制，配了 Sorftime 就每天跑。
+    "source_canary_enabled": False,
+    # AI 额度监控（服务器监控 → AI 额度）：后台随机 20–40 分钟读一次各家命令行的订阅额度；
+    # 剩余额度跌到这几档时进收件箱（逗号分隔的百分数）。
+    "quota_auto_refresh": True,
+    "quota_alert_pct": "20,10,5",
     "lingxing_auto_enabled": False,       # master enable for the scheduled run (default off)
     "lingxing_auto_weekday": 0,           # 0=Mon … 6=Sun
     "lingxing_auto_hour": 9,              # local hour to fire
@@ -288,9 +316,16 @@ _DEFAULTS: Dict[str, Any] = {
     "dsh_sessions_dir": "",      # /root/.dsh/sessions (DeepSeek Harness 会话)
     "hermes_node_bin": "",       # /root/.hermes/node/bin (PATH augment for spawns)
     "bun_bin": "",               # /root/.bun/bin (bun-based CLIs)
-    # ASIN/广告审计的默认执行智能体（选择器里 "auto" 解析到它）。默认 hermes——它是
-    # IvyeaOps 配好 skill + 数据源 MCP 的 runner，审计才能出结构化报告。空=hermes。
-    "audit_default_runner": "hermes",
+    # ASIN/广告审计的「自动」= 全局智能体。以前另有一个 audit_default_runner 单独给审计指定，
+    # 已下线（见 RETIRED 的注释）。
+    # ── 全局智能体（2026-12-09，ADR-0063）─────────────────────────────────
+    # 空 = IvyeaAgent。所有板块的 AI（文本/看图/带工具取数）都跟随它。
+    "global_agent": "",
+    # 各家智能体用哪个模型：JSON {"claude": "sonnet", "codex": "gpt-5.5"}；空 = 用它自己的默认
+    "agent_models": "",
+    # 同时最多跑几个外部智能体命令行（每个都是一个子进程，吃内存）
+    "agent_cli_concurrency": 3,
+    "antigravity_bin": "",       # agy 可执行文件（自动探测找不到时手填）
 }
 
 _DEFAULTS.update({'models_migrated': False, 'lingxing_auto_minute': 0})
@@ -383,6 +418,17 @@ def load() -> Dict[str, Any]:
     return result
 
 
+def visible() -> Dict[str, Any]:
+    """给界面的那份：不含内部标记。"""
+    # lingxing_accounts 里是加密后的 AppSecret，界面走 /api/lingxing/accounts 拿脱敏的那份
+    return {k: v for k, v in load().items() if k not in RETIRED and k not in ("models_migrated", "lingxing_accounts")}
+
+
+def legacy() -> Dict[str, Any]:
+    """下线的键现在的值（文件里的，没有就看环境变量）。只给 settings_migrate 用。"""
+    return {k: get(k, v) or v for k, v in RETIRED.items()}
+
+
 def get(key: str, default: Any = None) -> Any:
     """Read one setting; empty/missing falls back to env var then default."""
     stored = load() if personal_context() else _read_file()
@@ -427,8 +473,3 @@ def save(updates: Dict[str, Any]) -> Dict[str, Any]:
     return current
 
 
-def visible():
-    return load()
-
-def legacy():
-    return load()

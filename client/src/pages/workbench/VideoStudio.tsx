@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { useVideoConfig, VideoConnection } from "./VideoConnection";
+import { useVideoConfig, VideoConnection, videoErrorDetail } from "./VideoConnection";
 import { Link, useSearchParams } from "react-router-dom";
 import { VIDEO_TEMPLATES } from "./videoTemplateCatalog";
 import { ArrowLeft, ArrowRight, Video, ImagePlus, Loader2, SlidersHorizontal, Trash2, Download, Sparkles } from "lucide-react";
@@ -16,7 +16,7 @@ const IDEAS = [
   {title:"品牌短片", text:"制作简洁的商品品牌短片。干净背景，流畅运镜，先展示商品全貌，再转向细节。保留产品原貌，不编造功效。"},
 ];
 function errorMessage(e: unknown, fallback: string) {
-  return axios.isAxiosError(e) && typeof e.response?.data?.detail === "string" ? e.response.data.detail : fallback;
+  return videoErrorDetail(axios.isAxiosError(e) && typeof e.response?.data?.detail === "string" ? e.response.data.detail : fallback);
 }
 export default function VideoStudio() {
   const [query]=useSearchParams();
@@ -107,7 +107,7 @@ export default function VideoStudio() {
           {tab==="guide"&&<div className="vs-example"><div className="vs-example-image"><img src={template?.cover||"/studio-tools/ai-unboxing-video-generator.webp"} alt="模板场景示意，非生成视频"/><span>场景示意 · 非视频成片</span></div><h2>{template?.title||"把想法变成动态画面"}</h2><p>{template?.description||"支持文字生成视频，或使用一张参考图引导画面。"}</p><div className="vs-tip-grid"><div><strong>参考素材</strong><p>JPG / PNG / WebP，10MB 以内，宽高至少 360px。</p></div><div><strong>镜头建议</strong><p>推进、横移或轻微环绕，选择一个清晰的运镜方向。</p></div><div><strong>生成说明</strong><p>5、10 或 15 秒；图生视频的比例跟随参考图。</p></div><div><strong>素材与费用</strong><p>使用本人拥有使用权的素材；提交后按当前视频服务商计费。</p></div></div><p className="vs-note">模板提供提示词和制作方向，不承诺精确复现示意图。生成通常需要数分钟，作品与记录仅当前账号可见。</p><button className="vs-quiet" onClick={()=>setTab("works")}>查看我的作品与任务进度 <ArrowRight size={16}/></button></div>}
           {tab==="works"&&<><div className="vs-section-title"><h2>我的视频 <span>{jobs.length}</span></h2><button className="vs-quiet" onClick={()=>void load().catch(()=>setError("刷新失败"))}>刷新</button></div>
           {!jobs.length&&<div className="vs-empty"><div className="vs-empty-art"><Video size={45} strokeWidth={1.1}/></div><h3>你的下一条商品短片</h3><p>从左侧描述开始，让创意成为作品。</p><span>作品与生成记录仅自己可见</span></div>}
-          {jobs.map(j=><article key={j.id}><div className="vs-job-heading"><span className={"vs-status "+j.status}>{ACTIVE.includes(j.status)&&<Loader2 className="vs-spin" size={12}/>} {STATUS[j.status]||j.status}</span><button className="vs-icon-button" title="删除视频与记录" aria-label="删除视频与记录" disabled={ACTIVE.includes(j.status)} onClick={()=>void removeJob(j.id)}><Trash2 size={15}/></button></div><p>{j.prompt}</p><small>{new Date(j.created*1000).toLocaleString("zh-CN")}</small>{j.status==="FAILED"&&<p className="vs-job-note">{j.error || "这条记录没有具体失败信息。请先在百炼确认任务状态，避免重复提交。"}</p>}{j.result&&<><video controls preload="metadata" src={j.result}/><a className="vs-download" href={j.result} download><Download size={14}/>保存视频</a></>}</article>)}
+          {jobs.map(j=><article key={j.id}><div className="vs-job-heading"><span className={"vs-status "+j.status}>{ACTIVE.includes(j.status)&&<Loader2 className="vs-spin" size={12}/>} {STATUS[j.status]||j.status}</span><button className="vs-icon-button" title="删除视频与记录" aria-label="删除视频与记录" disabled={ACTIVE.includes(j.status)} onClick={()=>void removeJob(j.id)}><Trash2 size={15}/></button></div><p>{j.prompt}</p><small>{new Date(j.created*1000).toLocaleString("zh-CN")}</small>{j.status==="FAILED"&&<p className="vs-job-note">{videoErrorDetail(j.error) || "这条记录没有具体失败信息。请先在百炼确认任务状态，避免重复提交。"}</p>}{j.result&&<><video controls preload="metadata" src={j.result}/><a className="vs-download" href={j.result} download><Download size={14}/>保存视频</a></>}</article>)}
           </>}
         </section>
       </div><footer className="vs-footer">需要剪短、换画幅或静音？<Link to="/video-tools">打开视频工具 <ArrowRight size={13}/></Link></footer>

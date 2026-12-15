@@ -6,14 +6,17 @@ import SheetSelect from "../../components/SheetSelect";
 import { marketplaceOptions } from "../../lib/marketplaces";
 import {
   auditDownloadUrl,
+  auditCancel,
   auditGet,
   auditList,
   auditRunners,
+  auditSources,
   auditStart,
   auditClearFailed,
   auditDelete,
   type AuditFull,
   type AuditJobMeta,
+  type AuditSourceOption,
   type AuditStructured,
   type CosmoNode,
   type EvidenceGroup,
@@ -23,6 +26,7 @@ import {
 } from "../../api/client";
 import AdAuditPanel from "./AdAuditPanel";
 import DeepAnalysis from "./DeepAnalysis";
+import SelectionPanel from "./selection/SelectionPanel";
 import DeepAnalysisPanel from "../../components/DeepAnalysisPanel";
 import { errText } from "../../lib/errText";
 
@@ -46,6 +50,8 @@ export default function Tools() {
 
       {/* Patent lookup lives on its own page; keep Tools as a clean launcher. */}
       <PatentLookupEntry />
+      {/* 选品分析：海选细分市场 → 深度评估 → 立项结论 */}
+      <SelectionPanel />
 
       {/* Secondary: ad search-term report audit */}
       <AdAuditPanel />
@@ -87,6 +93,8 @@ function AsinAuditPanel() {
   const [mode, setMode] = useState<"full" | "rewrite_only">("full");
   const [runner, setRunner] = useState<RunnerName>("auto");
   const [runners, setRunners] = useState<RunnerStatus[]>([]);
+  const [source, setSource] = useState("");               // 取证优先用哪家；"" = 全部已接的
+  const [sources, setSources] = useState<AuditSourceOption[]>([]);
   const [state, setState] = useState<PollState>({ kind: "idle" });
   const [history, setHistory] = useState<AuditJobMeta[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -111,10 +119,20 @@ function AsinAuditPanel() {
     }
   }, []);
 
+  const loadSources = useCallback(async () => {
+    try {
+      const rs = await auditSources();
+      setSources(Array.isArray(rs) ? rs : []);
+    } catch {
+      /* 老后端没有这个接口：不显示选择器，照旧用全部已接的数据源 */
+    }
+  }, []);
+
   useEffect(() => {
     loadHistory();
     loadRunners();
-  }, [loadHistory, loadRunners]);
+    loadSources();
+  }, [loadHistory, loadRunners, loadSources]);
 
   // Polling loop
   const startPolling = useCallback((jobId: string) => {
@@ -162,7 +180,7 @@ function AsinAuditPanel() {
     }
     setState({ kind: "starting" });
     try {
-      const r = await auditStart(val, marketplace, mode, runner);
+      const r = await auditStart(val, marketplace, mode, runner, source);
       setViewingJobId(r.job_id);
       startPolling(r.job_id);
     } catch (e: any) {
@@ -196,9 +214,9 @@ function AsinAuditPanel() {
   return (
     <section className="dsx-card tlx-card">
       <div className="tlx-hd">
-        <span className="tlx-ic"><Icon name="report" size={18} /></span>
+        <span className="tlx-ic"><Icon name="an-audit" size={20} /></span>
         <div className="tlx-titles">
-          <h2>ASIN 深度审计 <span className="dsx-pill brand">主力工具</span></h2>
+          <h2>ASIN 深度审计</h2>
           <p>11 个板块的多维度体检 + 广告方案和改写稿 · 预计 5–15 分钟</p>
         </div>
         <Button kind="ghost" icon="history" onClick={() => { setHistoryOpen((v) => !v); if (!historyOpen) loadHistory(); }}>
@@ -242,6 +260,23 @@ function AsinAuditPanel() {
             { value: "rewrite_only", label: "精简 + 改写稿" },
           ]}
         /></label>
+        {sources.length > 0 && (
+          <label className="tlx-f"><span>数据源</span>
+          <SheetSelect
+            className="inp"
+            value={source}
+            onChange={setSource}
+            disabled={isRunning}
+            title="取证优先用哪家数据源"
+            style={{ width: 150 }}
+            options={sources.map((s) => ({
+              value: s.id,
+              label: s.ready ? s.label : `不可用 · ${s.label}`,
+              sub: s.ready ? undefined : s.note,
+              disabled: !s.ready,
+            }))}
+          /></label>
+        )}
         <label className="tlx-f"><span>交给谁跑</span>
         <SheetSelect
           className="inp"
@@ -351,7 +386,11 @@ function AsinAuditPanel() {
 
       {/* Status / progress */}
       {isRunning && (
-        <Notice tone="neutral" icon="schedule">
+        <Notice tone="neutral" icon="schedule" action={state.kind === "polling" ? (
+          <Button kind="ghost" size="sm" onClick={async () => {
+            try { await auditCancel(state.jobId); } catch (e: any) { alert(errText(e, "停止失败")); }
+          }}>停止</Button>
+        ) : undefined}>
           <span className="lx-spin-dot" />
           {state.kind === "starting" ? "正在启动…" : state.data?.progress || "分析中…"}
           {state.kind === "polling" && state.data?.started_at && (
@@ -361,7 +400,9 @@ function AsinAuditPanel() {
       )}
 
       {/* Failure */}
-      {state.kind === "failed" && <Notice tone="bad">{state.error}</Notice>}
+      {state.kind === "failed" && (
+        <Notice tone={state.data?.status === "cancelled" ? "neutral" : "bad"}>{state.error}</Notice>
+      )}
 
       {/* Result panel */}
       {currentData && state.kind === "done" && (
@@ -513,7 +554,7 @@ function ResultPanel({ data, onCollapse }: { data: AuditFull; onCollapse: () => 
             marginBottom: 10,
           }}
         >
-          ⚠ 未能解析结构化数据，仅展示原始 markdown（可下载查看）
+          <Icon name="alert" size={13} className="rf-ic-inline" />未能解析结构化数据，仅展示原始 markdown（可下载查看）
         </div>
       ) : (
         <>
@@ -1263,7 +1304,7 @@ function RiskSignalBoard({ priorities }: { priorities: NonNullable<AuditStructur
   return (
     <div className="card" style={{ padding: "12px 14px", marginBottom: 12 }}>
       <div style={{ fontSize: "var(--fs-12)", color: "var(--t)", marginBottom: 8, fontWeight: 600 }}>
-        ⚠️ 风险信号看板
+        <Icon name="alert" size={13} className="rf-ic-inline" />风险信号看板
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(280px, 1fr))", gap: 8 }}>
         {p0.length > 0 && <RiskColumn level="P0" color="var(--red)" items={p0} />}

@@ -69,6 +69,27 @@ git log 记得住「改了什么」，记不住「为什么不选另一条路」
 | [0049](./0049-automation-reports-engine.md) | 自动化：程序取数和判断，AI 只看算好的数 | 2026-12-01 |
 | [0050](./0050-three-model-slots.md) | 模型只有三槽：主脑、看图、生图 | 2026-12-01 |
 | [0051](./0051-external-agents-only-driven.md) | 外部智能体只列有驱动的 | 2026-12-01 |
+| [0052](./0052-product-selection-sop.md) | 选品分析：SOP 每一步由程序取数打分，AI 只写解读 | 2026-12-02 |
+| [0053](./0053-visual-refine-layer.md) | v4 精装层：refine.css 收口字重、字体、圆角、按钮和图标 | 2026-12-02 |
+| [0054](./0054-color-and-dataviz.md) | v4.1 配色与图表：中性色收回纯灰，颜色交给品牌和数据（家族色、柱图、占比条） | 2026-12-02 |
+| [0055](./0055-source-health.md) | 数据源健康：接口契约每天比、金丝雀每周跑、解析为空即上报；修 Sorftime 2026 年 6 处静默失效 | 2026-12-02 |
+| [0056](./0056-insight-report-engine.md) | 统一报告引擎：市场调研 / 打法推荐 / 深度分析改为程序算数、AI 只解读的后台任务；查实 Sorftime 金额为站点本币等口径 | 2026-12-02 |
+| [0057](./0057-multi-erp-accounts.md) | 真·多店铺：一个实例接多个领星账号（全局 SID 偏移、网关分发、跨账号写拒绝）；其它 ERP 复用业务层只换适配器 | 2026-12-03 |
+| [0058](./0058-mcp-oauth-helium10.md) | MCP 数据源支持 OAuth 登录（发现 / 动态注册 / PKCE / 自动续期）；预置 Helium 10 | 2026-12-03 |
+| [0059](./0059-keyword-strategy-and-agent-tools.md) | 关键词策略（程序分组、否定词、出价压线、批量表）；Agent 毛利拆解 / 关键词策略 / 上架可行性三件工具 | 2026-12-03 |
+| [0060](./0060-one-row-header-and-white-theme.md) | 页头全站一行吸顶、放不下逐级收紧不折行；默认主题改为常春藤·白；经营分析表格压缩 | 2026-12-03 |
+| [0061](./0061-chunk-load-resilience-and-delivery.md) | 分块加载失败自愈（lazyRetry + 自动刷新一次）；构建不清空 dist；/assets 强缓存 + nginx gzip；背景画只给 classic 皮肤 | 2026-12-08 |
+| [0062](./0062-layering-and-decoupling.md) | 分层解耦：路由只做传输层、业务层不认识 HTTP（ServiceError / ContractError）、前端只走 api 层、不留兼容转发；后端与前端分层守卫测试 | 2026-12-08 |
+| [0063](./0063-pluggable-global-agent.md) | 全局智能体可插拔：AgentBackend 协议 + 注册表；ops MCP 当共享层（知识库/记忆/技能对所有智能体通用）；能看图就由全局智能体看；任务台外部智能体桥（ops 自存 ext- 会话、流式 + 原生续聊、断开不打断；Claude 经 stdin 控制协议真审批 / 提问卡 / 插话，接不上的按只读并说明） | 2026-12-09 |
+| [0064](./0064-agent-capabilities-not-identities.md) | 调用方只认能力不认是哪一家：Capabilities 加 builtin_shared / model_override / native_console / native_knowledge / vision_chain；审计统一执行器 audit_runner（只调 run_task，停止 = 取消协程由适配器真停）；适配器只经 ops_port 要 ops 的东西；前后端守卫（禁按 id 分叉、适配器不往上依赖、Console.tsx ≤400 行） | 2026-12-09 |
+| [0065](./0065-keyword-strategy-reads-the-product.md) | 关键词策略先读懂产品（画像：AI 抽取 + 程序核实出处）再逐词核对（程序挡属性冲突 + AI 判其余），冲突词进否定（词组 / 精准按是否误伤自动选）；数据源走 KeywordSource 协议、分析智能体可选；Listing 采集 Sorftime 兜底读 product_content、全空就失败并写明原因 | 2026-12-09 |
+| [0066](./0066-theme-family-zhumo-and-quota-monitor.md) | 主题家族（`family` + `[data-family]`，守卫测试防手抄成员 id 和透色）+ 朱墨主题（一屏只亮一处朱红）；AI 命令行额度监控只走各家官方命令行的本地接口（零 OAuth），后台随机 20–40 分钟、阈值进收件箱、通知默认不开 | 2026-12-09 |
+| [0067](./0067-zhumo-own-family-browser-tabs-fab-accessories-keyword-sources.md) | 朱墨独立成家（`family: zhumo` + 自己的令牌和全站皮肤，不读 `--rf-*`，通用组件只认 `--x-data/--x-hatch` 等通用令牌）；页内标签做成居中的浏览器标签（右栏溢出要让 useHeaderFit 量得到）；悬浮标挂件槽（浮标发布位置、挂件注册、外壳渲染，三方互不认识）；关键词数据源 Sorftime / Helium 10 / 西柚可插拔；自动配置三个候选择优 | 2026-12-09 |
+| [0068](./0068-report-agent-and-source-pickers-dashboard-presets-quota-used.md) | 报告的「谁来写」「从哪取数」由引擎统一收（`jobs.clean_params`，智能体经 ContextVar 下发，`Kind.sources/source_note` 声明可用源）；竞品反查 / Listing 改写取数挪到 `deep_inputs`；看板认得的数据源 = 按域名的提示表 `custom_source_presets`（真调验证，不是写死）；自定义源限流自学；额度一律显示已用 + 各家标志注册表 | 2026-12-10 |
+| [0069](./0069-audit-follows-global-sources-tool-glyphs-logo-tone.md) | 审计「跟随全局」就是全局智能体（`audit_default_runner` 进 RETIRED）；ASIN 审计数据源 = 提示词里的偏好 + 标出处，选品数据源按 SOP 必需能力判定、缺的灰显；分析工具图标自绘注册进 Icon；Logo 色调是主题属性（mask 着色、可锁回品牌绿）；额度长条贴边横排 | 2026-12-10 |
+| [0070](./0070-selection-adapters-h10-xiyou-dashboard-preset-layering-fab-stack.md) | 选品数据源改注册表 + 每家一个适配器（Helium 10 / 西柚接上，类目报告由 Top100 现算 `selection/topn`，机会池口径照实标、只有销量不打分）；看板补数随提示表即时生效（`runtime_spec` 只加不改：`totals` / `also` / `per`、新能力 `home_market_sales_series`、导入历史按列 UPSERT）；额度长条贴边仍上下叠（球让出预留高度）；部分取代 0069 | 2026-12-10 |
+| [0071](./0071-zhumo-only-browser-tabs-quota-pop-follows-fab-xiyou-insight-option.md) | 浏览器式页头标签只属于朱墨（其它主题恢复原样、守卫测试）；额度弹窗订阅 `useFabPos` 跟着浮标、按半屏左右对齐；选品数据源可登记「附加项」`sources.Option`（勾上才解锁能力、计入估算、出现对应步骤），西柚「类目洞察」约 550 积分、整个类目口径单独成卡不进打分；更正 0070：西柚没有买家声音 | 2026-12-10 |
+| [0072](./0072-source-all-option-zhumo-default-tab-strip-color-only.md) | 数据源下拉第一项「全部已接的」统一选品 / 市场调研 / 打法推荐 / 关键词策略（默认那家出报告 + 其余已接的交叉验证；选一家只用一家；定义只在 `cross_source.ALL` + `lib/sourceScope`），删掉问询小窗，打法新流程补交叉验证；灰底标签条只给朱墨、标签样式全主题保留（部分取代 0071）；朱墨设为默认（迁移 v6 白名单）、Logo 枯叶深棕（`logo: theme`）；朱墨胶囊选择器字对齐 SheetSelect；系统配置智能体成卡；验证台迁移版本号不再写死 | 2026-12-10 |
 
 ## 模板
 

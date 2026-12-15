@@ -39,6 +39,10 @@ def _video_error(response: httpx.Response, data: dict, stage: str) -> str:
         reason = '鉴权未通过，请核对视频 Key 和北京业务空间是否匹配'
     elif 'modelnotfound' in name or status == 404:
         reason = '找不到模型或接口，请核对业务空间和模型'
+    elif name == 'accessdenied.unpurchased':
+        reason = ('当前阿里云账号尚未开通百炼服务或不具备该模型的使用资格。'
+                  '请由阿里云主账号或具备开通权限的 RAM 账号登录百炼北京模型控制台，'
+                  '完成实名认证并开通服务，再核对当前业务空间和 API Key 的视频模型权限')
     elif 'accessdenied' in name or 'forbidden' in name or status == 403:
         reason = '访问被拒绝，请核对当前业务空间的视频模型权限'
     elif 'invalidparameter' in name or status in (400, 413, 422):

@@ -22,6 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.core import obs
 from app.core.config import settings
+from app.core.errors import ContractError, ServiceError
 from app.core.security import require_admin, require_module
 from app.core.skill_paths import (
     SKILLS_ROOT,
@@ -47,11 +48,14 @@ from app.routers import schedules as schedules_router
 from app.routers import assistant as assistant_router
 from app.routers import help as help_router
 from app.routers import hub_settings as hub_settings_router
+from app.routers import global_agent as global_agent_router
 from app.routers import data_sources as data_sources_router
 from app.routers import projects as projects_router
 from app.routers import git as git_router
 from app.routers import setup as setup_router
 from app.routers import deep_analysis as deep_analysis_router
+from app.routers import selection as selection_router
+from app.routers import insight as insight_router
 from app.routers import skill_tools as skill_tools_router
 from app.routers import autofix as autofix_router
 from app.routers import lingxing as lingxing_router
@@ -134,6 +138,24 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("audit sweep skipped: %s", e)
 
+    # 选品评估：上次进程里没跑完的任务（协程已经不在了）标成失败，免得界面永远转圈。
+    try:
+        from app.services.selection.engine import sweep_interrupted as _sweep_selection
+        n = _sweep_selection()
+        if n:
+            logger.warning("marked %s interrupted selection jobs as failed", n)
+    except Exception as e:
+        logger.warning("selection sweep skipped: %s", e)
+
+    # 统一报告任务（市场调研 / 打法推荐 / 深度分析）：同上，没跑完的标成失败。
+    try:
+        from app.services.insight.jobs import sweep_interrupted as _sweep_insight
+        n = _sweep_insight()
+        if n:
+            logger.warning("marked %s interrupted insight jobs as failed", n)
+    except Exception as e:
+        logger.warning("insight sweep skipped: %s", e)
+
     # Rescue ghost "running" jobs left behind by a prior crash/restart:
     # _live_jobs is empty on boot, so anything status=running on disk is stale.
     try:
@@ -172,7 +194,7 @@ async def lifespan(app: FastAPI):
 
     # Market research history DB.
     try:
-        from app.routers.market import _init_history_db as _init_market_hist
+        from app.services.market_research import init_history_db as _init_market_hist
         _init_market_hist()
         logger.info("market history DB ready")
     except Exception as e:
@@ -189,7 +211,7 @@ async def lifespan(app: FastAPI):
 
     # Launch-playbook history DB.
     try:
-        from app.routers.playbook import _init_history_db as _init_playbook_hist
+        from app.services.playbook_report import init_history_db as _init_playbook_hist
         _init_playbook_hist()
         logger.info("playbook history DB ready")
     except Exception as e:
@@ -197,15 +219,15 @@ async def lifespan(app: FastAPI):
 
     # Home monitor (watchlist + snapshots) DB.
     try:
-        from app.routers.home import _init_db as _init_home_db
-        _init_home_db()
+        from app.services.watchlist import store as _watch_store
+        _watch_store.init_db()
         logger.info("home monitor DB ready")
     except Exception as e:
         logger.warning("home monitor DB init skipped: %s", e)
 
     # Registered-users DB (multi-user mode).
     try:
-        from app.services import users_service
+        from app.core import users as users_service
         users_service.init_db()
         logger.info("users DB ready")
     except Exception as e:
@@ -281,7 +303,8 @@ async def lifespan(app: FastAPI):
     # 「会话内容快照」连同它每 5 分钟一次的后台自动采集已于 2026-08-17 移除 ——
     # 终端会话的留存归「外部智能体」板块管，这里再存一份 tmux 面板截图既重复又没人看。
     try:
-        terminal.init_live_sessions()
+        from app.services import terminal_service
+        terminal_service.init_live_sessions()
         logger.info("live terminal sessions ready")
     except Exception as e:
         logger.warning("live terminal init skipped: %s", e)
@@ -300,7 +323,7 @@ async def lifespan(app: FastAPI):
     async def _market_daily_loop():
         while True:
             try:
-                from app.routers.home import run_due_recordings
+                from app.services.watchlist.market import run_due_recordings
                 summary = await run_due_recordings()
                 if summary.get("recorded_market") or summary.get("recorded_asin"):
                     logger.info("market recorder: %s", summary)
@@ -331,7 +354,7 @@ async def lifespan(app: FastAPI):
         # 先预热 Token 面板的会话文件缓存（冷读一遍 ~10 秒，放后台线程），之后归档和接口都只读增量。
         await asyncio.sleep(15)
         try:
-            from app.routers.monitor import warm_token_cache
+            from app.services.token_usage import warm_token_cache
             await asyncio.to_thread(warm_token_cache)
         except Exception as e:
             logger.warning("token cache warm-up error: %s", e)
@@ -381,6 +404,22 @@ async def lifespan(app: FastAPI):
         _mail_task = None
         logger.warning("mail scheduler skipped: %s", e)
 
+    # 数据源健康：每天比一次 Sorftime 的接口清单（不花点）；金丝雀每周一次（花点，默认关）。
+    try:
+        from app.services.source_canary import scheduler_loop as _health_loop
+        _health_task = None if skip_bg else asyncio.create_task(_health_loop(), name="source-health")
+    except Exception as e:
+        _health_task = None
+        logger.warning("source health scheduler skipped: %s", e)
+
+    # AI 命令行额度：随机 20–40 分钟读一次（服务器监控 → AI 额度），可在面板上关掉。
+    try:
+        from app.services.quota.service import scheduler_loop as _quota_loop
+        _quota_task = None if skip_bg else asyncio.create_task(_quota_loop(), name="quota-monitor")
+    except Exception as e:
+        _quota_task = None
+        logger.warning("quota scheduler skipped: %s", e)
+
     # 领星 weekly advisory automation scheduler (gated by lingxing_auto_enabled).
     try:
         from app.services.lingxing_automation import scheduler_loop as _lx_auto_loop
@@ -418,7 +457,7 @@ async def lifespan(app: FastAPI):
     # skip_bg 时这些任务压根没起，值是 None —— 统一按"有才取消/等待"处理，
     # 免得关停路径上冒 AttributeError（那会让每个测试的 teardown 都吐一堆噪音）。
     for _task in (_personal_task, _warm_task, _scheduler_task, _watchdog_task, _market_task, _cockpit_task,
-                  _archive_task, _lingxing_auto_task, _bi_task, _mail_task, _automation_task):
+                  _archive_task, _lingxing_auto_task, _bi_task, _mail_task, _automation_task, _health_task, _quota_task):
         if _task is not None:
             _task.cancel()
     for _task in (_watchdog_task, _market_task, _archive_task):
@@ -429,7 +468,8 @@ async def lifespan(app: FastAPI):
         except (asyncio.CancelledError, Exception):
             logger.debug("_task 失败（旁路，已忽略）", exc_info=True)
     try:
-        await terminal.shutdown_live_sessions()
+        from app.services import terminal_service
+        await terminal_service.shutdown_live_sessions()
     except Exception as e:
         logger.warning("live terminal shutdown error: %s", e)
     try:
@@ -439,6 +479,12 @@ async def lifespan(app: FastAPI):
         logger.warning("pty manager shutdown error: %s", e)
     logger.info("stopped")
 
+
+# 组装根：把共享层（共享层接入点 / 外部智能体说明 / 知识库检索）装进 agent_backends 的端口。
+# 适配器只认端口、不 import 共享层 —— 依赖方向见 agent_backends/ops_port.py。
+from app.services.shared_layer import port as _shared_layer_port  # noqa: E402
+
+_shared_layer_port.install()
 
 app = FastAPI(
     title="IvyeaOps",
@@ -639,6 +685,19 @@ async def _http_exception_handler(request: Request, exc: StarletteHTTPException)
     )
 
 
+@app.exception_handler(ServiceError)
+async def _service_error_handler(request: Request, exc: ServiceError):
+    """服务层的业务异常：响应与 HTTPException 完全一致（见 app/core/errors.py）。"""
+    return await _http_exception_handler(
+        request, StarletteHTTPException(status_code=exc.status_code, detail=exc.detail))
+
+
+@app.exception_handler(ContractError)
+async def _contract_error_handler(request: Request, exc: ContractError):
+    """移植接口的固定错误格式：响应体原样给出（见 app/core/errors.py）。"""
+    return JSONResponse(status_code=exc.status_code, content=exc.body)
+
+
 @app.exception_handler(Exception)
 async def _unhandled_exception_handler(request: Request, exc: Exception):
     """未捕获异常：**先把完整堆栈落盘**，再给用户一个能追溯的 id。
@@ -708,11 +767,13 @@ app.include_router(agents_ws_router, prefix="/api/agents", tags=["agents-ws"])
 app.include_router(ivyea_agent.router, prefix="/api/ivyea-agent", tags=["ivyea-agent"], dependencies=[Depends(require_module("agents"))])
 app.include_router(ivyea_agent.bridge_router, prefix="/api/ivyea-agent-bridge", tags=["ivyea-agent-bridge"])
 app.include_router(deep_analysis_router.router, prefix="/api/deep-analysis", tags=["deep-analysis"], dependencies=[Depends(require_module("tools"))])
+app.include_router(selection_router.router, prefix="/api/selection", tags=["selection"], dependencies=[Depends(require_module("tools"))])
 app.include_router(skill_tools_router.router, prefix="/api/skill-tools", tags=["skill-tools"], dependencies=[Depends(require_module("tools"))])
 # 定时任务：与任务台同属 agents 模块授权（本质是"让 Agent 到点自己跑一轮"）。
 app.include_router(schedules_router.router, prefix="/api", tags=["schedules"], dependencies=[Depends(require_module("agents"))])
 # --- Admin-only: config / other users / infra (never grantable) ---
 app.include_router(hub_settings_router.router, prefix="/api", tags=["settings"], dependencies=_ADMIN)
+app.include_router(global_agent_router.router, prefix="/api", tags=["settings"], dependencies=_ADMIN)
 app.include_router(data_sources_router.router, prefix="/api", tags=["data-sources"], dependencies=_ADMIN)
 app.include_router(projects_router.router, prefix="/api", tags=["projects"], dependencies=_ADMIN)
 app.include_router(git_router.router, prefix="/api", tags=["git"], dependencies=_ADMIN)
@@ -734,6 +795,8 @@ app.include_router(bi_router.router, prefix="/api/bi", tags=["bi"], dependencies
 # --- Open to all registered users (analytical; AI forced HTTP-only) ---
 app.include_router(market_router.router, prefix="/api/market", tags=["market"])
 app.include_router(playbook_router.router, prefix="/api/playbook", tags=["playbook"])
+# 统一报告任务：市场调研 / 打法推荐对所有注册用户开放；深度分析类型在路由里按 kind 再查「分析工具」权限
+app.include_router(insight_router.router, prefix="/api/insight", tags=["insight"])
 app.include_router(home_router.router, prefix="/api/home", tags=["home"], dependencies=[Depends(require_module("dashboard"))])
 app.include_router(assistant_router.router, prefix="/api/assistant", tags=["assistant"])
 from app.routers import video_studio, video_tools, amazon_image_studio
@@ -766,10 +829,27 @@ mimetypes.add_type("font/woff2", ".woff2")
 mimetypes.add_type("font/woff", ".woff")
 
 
+class _HashedAssets(StaticFiles):
+    """/assets/* 的文件名带内容哈希（Vite 产物），内容变了名字就变，可以永久缓存。
+
+    以前这里不带 Cache-Control，浏览器每次打开页面都要把首屏十几个文件逐个拿去服务端
+    问一遍「变了没」（ETag → 304）。本机无所谓，部署在海外、从国内访问时每问一次就是
+    一个跨境往返，登录页明显发慢。
+    只给 200/304 加（304 带上它，老访客缓存里的条目也就顺势升级成长缓存）；
+    404 不能被缓存，否则构建中途被请求过一次的文件会一直坏下去。
+    """
+
+    async def get_response(self, path, scope):  # type: ignore[override]
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        return response
+
+
 if _CLIENT_DIST.exists():
     _ASSETS = _CLIENT_DIST / "assets"
     if _ASSETS.exists():
-        app.mount("/assets", StaticFiles(directory=_ASSETS), name="assets")
+        app.mount("/assets", _HashedAssets(directory=_ASSETS), name="assets")
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def _favicon() -> FileResponse:

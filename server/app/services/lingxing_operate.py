@@ -18,7 +18,6 @@ alert). Everything is audited.
 """
 from __future__ import annotations
 
-from app.core.proc import no_window_kwargs
 
 import asyncio
 import logging
@@ -28,10 +27,9 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-import httpx
 
 from app.core import hub_settings as _hs
-from app.services import ai_synthesis_service as _ai
+from app.services.lingxing_ai import _review_generate, resolve, send_alert
 from app.services import lingxing_data as _data
 from app.services import lingxing_service as _gw
 
@@ -189,21 +187,17 @@ def get_ticket(tid: str) -> Optional[Dict[str, Any]]:
 
 
 # --- best-effort alert ------------------------------------------------------
-async def send_alert(text: str) -> None:
-    url = (_hs.get("alert_webhook") or "").strip()
-    if not url:
-        return
-    try:
-        async with httpx.AsyncClient(timeout=8) as c:
-            await c.post(url, json={"msg_type": "text", "content": {"text": f"[领星操作] {text}"}})
-    except Exception:
-        logger.debug("c.post 失败（旁路，已忽略）", exc_info=True)
-
-
 # --- operate switch ---------------------------------------------------------
-def enable_operate() -> Dict[str, Any]:
-    ttl = int(_hs.get("lingxing_operate_ttl_minutes") or 120)
-    exp = (datetime.now(timezone.utc) + timedelta(minutes=ttl)).isoformat()
+_MAX_TTL_MINUTES = 7 * 24 * 60
+
+
+def enable_operate(ttl_minutes: Optional[int] = None) -> Dict[str, Any]:
+    """打开写开关。ttl_minutes：None 用系统默认（2 小时）；0 = 一直开着直到手动关；其余按分钟。"""
+    if ttl_minutes is None:
+        ttl = int(_hs.get("lingxing_operate_ttl_minutes") or 120)
+    else:
+        ttl = max(0, min(int(ttl_minutes), _MAX_TTL_MINUTES))
+    exp = "" if ttl == 0 else (datetime.now(timezone.utc) + timedelta(minutes=ttl)).isoformat()
     # re-enabling acknowledges + clears any tripped circuit breaker
     _hs.save({"lingxing_operate_enabled": True, "lingxing_operate_expires_at": exp,
               "lingxing_circuit_reason": ""})
@@ -324,73 +318,8 @@ def _parse_review(text: str) -> Dict[str, Any]:
         return {"approve": False, "risk_score": 1.0, "reasons": "复核响应解析失败（fail-closed 视为不通过）"}
 
 
-# 可手动选择的 CLI 复核 agent。2026-08-06：ivyea-agent 走上面的 http/agent 分支，
-# 这里只列外部 CLI；hermes 保留为手动可选项，但已不是任何默认。
-_CLI_AGENTS = ("claude", "codex", "hermes")
-#: 已经下线的几个槽，老配置里还写着它们（以前的默认值就是）：都是主脑
-_LEGACY_REVIEWERS = {"assistant": "ivyea-agent", "deepseek": "ivyea-agent", "apimart": "ivyea-agent", "": "ivyea-agent"}
-
-
-def _custom_models() -> Dict[str, Dict[str, Any]]:
-    try:
-        arr = json.loads(_hs.get("lingxing_custom_models") or "[]")
-        return {str(m.get("id")): m for m in arr if m.get("id")}
-    except Exception:
-        return {}
-
-
-def available_providers() -> List[Dict[str, Any]]:
-    """All selectable review providers + availability (for the config UI)."""
-    from app.services.runners import _find_bin
-    from app.services import ivyea_agent_service as _ivyea
-    ivyea_status = _ivyea.availability()
-    out = [
-        {"id": "ivyea-agent", "label": "IvyeaAgent", "kind": "agent", "ok": bool(ivyea_status.get("available"))},
-    ]
-    for a in _CLI_AGENTS:
-        out.append({"id": a, "label": f"{a}(智能体)", "kind": "cli", "ok": bool(_find_bin(a))})
-    for cid, m in _custom_models().items():
-        out.append({"id": f"custom:{cid}", "label": m.get("label") or cid, "kind": "custom",
-                    "ok": bool(m.get("base_url") and m.get("model"))})
-    return out
-
-
-async def _run_cli_agent(runner: str, prompt: str) -> str:
-    from app.services.runners import _find_bin, _build_runner_cmd, build_child_env
-    binary = _find_bin(runner)
-    if not binary:
-        raise RuntimeError(f"{runner} 未安装")
-    cmd = _build_runner_cmd(runner, binary, prompt)
-    proc = await asyncio.create_subprocess_exec(
-        *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
-        stdin=asyncio.subprocess.DEVNULL, env=build_child_env(binary),
-        **no_window_kwargs())
-    try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=180)
-    except asyncio.TimeoutError:
-        proc.kill()
-        raise RuntimeError(f"{runner} 复核超时")
-    text = (out or b"").decode("utf-8", "replace").strip()
-    if not text:
-        raise RuntimeError(f"{runner} 返回空")
-    return text
-
-
-async def _review_generate(provider: str, prompt: str) -> str:
-    """Route a review prompt to its provider: http builtin / CLI agent / custom."""
-    p = _LEGACY_REVIEWERS.get((provider or "").strip(), (provider or "").strip())
-    if p in _CLI_AGENTS:
-        return await _run_cli_agent(p, prompt)
-    if p.startswith("custom:"):
-        m = _custom_models().get(p.split(":", 1)[1])
-        if not m:
-            raise RuntimeError(f"未找到自定义模型 {p}")
-        return await _ai.generate_openai_compat(m.get("base_url"), m.get("api_key"), m.get("model"), prompt)
-    return await _ai.generate_text_provider(p, prompt)
-
-
 async def _one_review(persona: str, framing: str, intent: Dict[str, Any],
-                      provider: str = "ivyea-agent") -> Dict[str, Any]:
+                      provider: str = "global") -> Dict[str, Any]:
     prompt = f"""{framing}
 
 待审操作（仅审核，不要执行）：
@@ -404,7 +333,7 @@ async def _one_review(persona: str, framing: str, intent: Dict[str, Any],
 
 只输出 JSON：{{"approve": true/false, "risk_score": 0~1, "reasons": "中文理由"}}
 approve=是否批准；risk_score=重大风险概率(越高越危险)；理由要具体、点名关键指标。"""
-    used = _LEGACY_REVIEWERS.get(provider, provider)
+    used = resolve(provider)
     try:
         r = _parse_review(await _review_generate(provider, prompt))
     except Exception as e:  # noqa: BLE001 —— 复核人不在就是没复核过，按不通过处理，不换别的模型顶替
@@ -416,11 +345,11 @@ approve=是否批准；risk_score=重大风险概率(越高越危险)；理由�
 
 
 async def review_intent(intent: Dict[str, Any]) -> Dict[str, Any]:
-    provs = str(_hs.get("lingxing_review_providers") or "ivyea-agent,ivyea-agent,ivyea-agent").replace("，", ",").split(",")
+    provs = str(_hs.get("lingxing_review_providers") or "global,global,global").replace("，", ",").split(",")
     # the three personas are independent by design — run them concurrently
     tasks = []
     for i, (persona, framing) in enumerate(_REVIEWERS):
-        prov = (provs[i].strip() if i < len(provs) and provs[i].strip() else "ivyea-agent")
+        prov = (provs[i].strip() if i < len(provs) and provs[i].strip() else "global")
         tasks.append(_one_review(persona, framing, intent, prov))
     reviews = list(await asyncio.gather(*tasks))
     approved = all(r["approve"] for r in reviews) and max(r["risk_score"] for r in reviews) <= _RISK_THRESHOLD

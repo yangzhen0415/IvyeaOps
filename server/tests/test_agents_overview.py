@@ -42,18 +42,17 @@ def test_codex_installed_is_not_logged_in(_home, auth, ready):
 
 
 def test_claude_expired_login_says_so(monkeypatch):
-    from app.agents.routers import providers
-    monkeypatch.setattr(providers, "_claude_credentials",
+    monkeypatch.setattr(ov, "_claude_credentials",
                         lambda: {"authenticated": False, "email": None, "method": None, "error": "Claude login has expired."})
     st = ov.status("claude")
     assert st["fix"] == "login" and "过期" in st["problem"]
 
 
 def test_hermes_without_model_is_not_ready(monkeypatch):
-    from app.services import agent_registry
-    monkeypatch.setattr(agent_registry, "_read_hermes_models", lambda: [])
+    from app.services.agent_backends import hermes
+    monkeypatch.setattr(hermes, "configured_models", lambda: [])
     assert ov.status("hermes")["ready"] is False
-    monkeypatch.setattr(agent_registry, "_read_hermes_models", lambda: ["m1", "m2"])
+    monkeypatch.setattr(hermes, "configured_models", lambda: ["m1", "m2"])
     st = ov.status("hermes")
     assert st["ready"] and st["model"] == "m1"
 

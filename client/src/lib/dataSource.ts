@@ -5,6 +5,7 @@
 // 内置三家写死在这里（它们各有专用的后端服务模块）；用户自建的 MCP 数据源
 // 从 /api/data-sources 拉，id 一律带 `custom:` 前缀，与内置 id 永不撞名。
 import { useEffect, useSyncExternalStore } from "react";
+import { listConfiguredSources, listDataSources } from "../api/dataSources";
 
 export type BuiltinDataSourceId = "sorftime" | "sif" | "sellersprite";
 export type CustomDataSourceId = `custom:${string}`;
@@ -27,7 +28,7 @@ export const DATA_SOURCES: DataSourceMeta[] = [
   { id: "sellersprite", name: "卖家精灵", ready: true, surfaces: ["market", "playbook", "home"] },
   // SIF：IvyeaOps 自己没写过它的取数（分析工具里叫 sif_service 的模块实际调的是 Sorftime）。
   // 填了 SIF Key 只会同步给 IvyeaAgent，任务台 / ASIN 审计里由 Agent 自己调。看板、调研、打法用不了。
-  { id: "sif", name: "SIF", ready: false, surfaces: [], note: "还没接入取数，填了 Key 只给任务台的 Agent 用" },
+  { id: "sif", name: "SIF", ready: false, surfaces: [], note: "还没填 Key：填了会自动接成数据源" },
 ];
 
 const KEY = "ivyea-ops-data-source";
@@ -123,17 +124,11 @@ export function loadCustomDataSources(force = false): Promise<DataSourceMeta[]> 
   if (inflight && !force) return inflight;
   inflight = (async () => {
     try {
-      const r = await fetch("/api/data-sources", { credentials: "include" });
-      if (!r.ok) throw new Error(String(r.status));
-      const body = await r.json();
+      const body = await listDataSources();
       if (body.surface_requires && typeof body.surface_requires === "object") surfaceRequires = body.surface_requires;
       // 内置源有没有填 Key：没填的在下拉里灰掉并说明，而不是选了之后满屏报错
       try {
-        const c = await fetch("/api/data-sources/configured?surface=market", { credentials: "include" });
-        if (c.ok) {
-          const cb = await c.json();
-          builtinConfigured = new Set((cb.sources || []).map((x: { id: string }) => x.id));
-        }
+        builtinConfigured = new Set((await listConfiguredSources("market")).map((x) => x.id));
       } catch { /* 问不到就当都可用，别挡页面 */ }
       setCustomDataSources((body.sources || []).map(toMeta));
     } catch {
@@ -158,7 +153,9 @@ function getSnapshot(): DataSourceMeta[] {
   // useSyncExternalStore 要求快照引用稳定，每次新建数组会导致无限重渲染。
   if (snapshotFor !== customs) {
     snapshotFor = customs;
-    snapshot = [...DATA_SOURCES, ...customs];
+    // SIF 填了 Key 后会被自动接成自定义源（custom:sif-mcp）：那时就不再显示内置那个灰着的占位项
+    const sifWired = customs.some((c) => c.id === "custom:sif-mcp");
+    snapshot = [...DATA_SOURCES.filter((d) => !(sifWired && d.id === "sif")), ...customs];
   }
   return snapshot;
 }

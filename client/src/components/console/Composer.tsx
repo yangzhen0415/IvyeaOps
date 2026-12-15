@@ -16,7 +16,8 @@ import {
   approvalPayload,
   type ApprovalMode,
 } from "../../lib/approvalModes";
-import type { ConsolePreset, IvyeaSkillInfo } from "../../api/ivyeaAgent";
+import type { ConsolePreset } from "../../api/consoleSessions";
+import type { IvyeaSkillInfo } from "../../api/ivyeaAgentAdmin";
 import ModelPicker from "./ModelPicker";
 import { openLightbox } from "../../lib/lightbox";
 
@@ -96,6 +97,7 @@ export default function Composer({
   onDocsChange,
   onDocToKnowledge,
   modelLabel,
+  modelLockedHint,
   modelValue = "",
   onModelChange,
   modelSwitchable = false,
@@ -161,6 +163,8 @@ export default function Composer({
    * modelSwitchable 为假（老 agent）时仍然只跳「系统配置」，不给假开关。
    */
   modelLabel: string;
+  /** 模型位只读时的原因（见 ModelPicker.lockedHint）。 */
+  modelLockedHint?: string;
   /** 本会话选中的模型 id（`provider:model`）；"" = 跟随全局。 */
   modelValue?: string;
   onModelChange?: (id: string) => void;
@@ -264,13 +268,13 @@ export default function Composer({
       key: "model",
       label: "模型 · 切换主脑",
       keywords: "model 模型 主脑 llm",
-      hint: modelSwitchable ? (modelValue ? modelValue : modelLabel) : "当前 Agent 版本不支持，去系统配置切换",
+      hint: modelSwitchable ? (modelValue ? modelValue : modelLabel) : (modelLockedHint || "当前 Agent 版本不支持，去系统配置切换"),
       run: () => (modelSwitchable ? setModelOpen((n) => n + 1) : onModelSettings()),
     });
     if (onNewTask) items.push({ key: "new", label: "新建任务", run: onNewTask });
     return items;
   }, [presets, skills, scenes, onNewTask, onChange,
-      modelSwitchable, modelValue, modelLabel, onModelSettings, value.goal]);
+      modelSwitchable, modelValue, modelLabel, modelLockedHint, onModelSettings, value.goal]);
 
   const matches = useMemo(() => {
     if (!menu) return [] as { key: string; label: string; hint?: string; run: () => void }[];
@@ -468,7 +472,7 @@ export default function Composer({
                    onClick={() => openLightbox(
                      images.map((u, j) => ({ src: u, alt: `图片 ${j + 1}` })), i)} />
               <button type="button" title="移除"
-                      onClick={() => onImagesChange?.(images.filter((_, j) => j !== i))}>✕</button>
+                      onClick={() => onImagesChange?.(images.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
             </span>
           ))}
           <span className="cc-img-note">看图会先由视觉模型读成文字；说要改图就把原图直接交给作图链路</span>
@@ -493,7 +497,7 @@ export default function Composer({
                         onClick={() => onDocToKnowledge(i)}>收进知识库</button>
               )}
               <button type="button" title="不带这份了"
-                      onClick={() => onDocsChange?.(docs.filter((_, j) => j !== i))}>✕</button>
+                      onClick={() => onDocsChange?.(docs.filter((_, j) => j !== i))}><Icon name="x" size={12} /></button>
             </span>
           ))}
           <span className="cc-img-note">只用于这次对话，没有进知识库；下次对话不会自动还在</span>
@@ -505,7 +509,7 @@ export default function Composer({
           {picked.map((r) => (
             <span className="cc-ref" key={r.id} title={r.path}>
               <i>@</i>{r.title}
-              <button type="button" onClick={() => onPickedChange?.(picked.filter((p) => p.id !== r.id))}>✕</button>
+              <button type="button" onClick={() => onPickedChange?.(picked.filter((p) => p.id !== r.id))}><Icon name="x" size={12} /></button>
             </span>
           ))}
         </div>
@@ -525,7 +529,7 @@ export default function Composer({
                 : q.state === "queued" ? "本轮结束后发" : "正在送…"}</em>
               <span className="cc-queue-text">{q.text}</span>
               {q.state === "queued" && onQueueRemove && (
-                <button type="button" title="不发了" onClick={() => onQueueRemove(q.id)}>✕</button>
+                <button type="button" title="不发了" onClick={() => onQueueRemove(q.id)}><Icon name="x" size={12} /></button>
               )}
             </span>
           ))}
@@ -599,7 +603,7 @@ export default function Composer({
             onClick={toggleGoal}
           >
             <Icon name="goal" size={14} />
-            目标模式
+            <span className="cc-chip-label">目标模式</span>
           </button>
           {value.preset && (
             /*
@@ -615,7 +619,7 @@ export default function Composer({
                 className="cc-chip-x"
                 title="取消套用这个预设的人设"
                 onClick={() => onChange({ preset: "", system: "" })}
-              >✕</button>
+              ><Icon name="x" size={12} /></button>
             </span>
           )}
         </div>
@@ -626,6 +630,7 @@ export default function Composer({
             value={modelValue}
             onChange={(id) => onModelChange?.(id)}
             switchable={modelSwitchable}
+            lockedHint={modelLockedHint}
             onOpenSettings={onModelSettings}
             onSetDefault={onModelDefault}
             openSignal={modelOpen}

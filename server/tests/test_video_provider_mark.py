@@ -108,3 +108,33 @@ def test_image_video_limit_and_async_failure(wan, tmp_path):
         job = asyncio.run(v.poll(ident, wan))
     assert 'DataInspectionFailed' in job['error'] and 'mock-owner-key' not in str(job)
     assert v.listing(wan)[0]['error'] == job['error']
+
+
+@pytest.mark.parametrize('stage,status,body', [
+    ('提交', 403, {'code': 'AccessDenied.Unpurchased'}),
+    ('生成', 200, {'output': {'task_status': 'FAILED', 'code': 'AccessDenied.Unpurchased'}}),
+])
+def test_unpurchased_explains_service_activation(stage, status, body):
+    body.update(request_id='0575a578-7035-48c5-aac4-6049b26533a1', message='private-key-must-not-leak')
+    detail = v._video_error(httpx.Response(status), body, stage)
+    assert 'AccessDenied.Unpurchased' in detail
+    assert '尚未开通百炼服务' in detail and '实名认证' in detail
+    assert '阿里云主账号' in detail and 'RAM' in detail and '北京模型控制台' in detail
+    assert 'API Key 的视频模型权限' in detail
+    assert '可用余额' not in detail and '鉴权未通过' not in detail
+    assert 'private-key-must-not-leak' not in detail
+    assert body['request_id'] in detail
+
+
+def test_unpurchased_submission_saved_without_retry(wan):
+    rejected = httpx.Response(403, json={
+        'code': 'AccessDenied.Unpurchased', 'message': 'private-key-must-not-leak'})
+    with patch.object(v.httpx.AsyncClient, 'post', return_value=rejected) as send:
+        with pytest.raises(v.HTTPException) as exc:
+            asyncio.run(v.create(v.Create(prompt='product video'), wan))
+    assert send.call_count == 1
+    job, = v.listing(wan)
+    assert job['status'] == 'FAILED' and job['error'] == exc.value.detail
+    assert '尚未开通百炼服务' in job['error']
+    assert 'private-key-must-not-leak' not in str(job)
+    assert v.listing({'id': 2}) == []

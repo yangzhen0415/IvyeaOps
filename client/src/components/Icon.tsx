@@ -1,4 +1,5 @@
 import {
+  Menu,
   Activity, ArrowUpCircle, BarChart3, Blocks, BookOpen, Bot, CirclePlus, ClipboardCheck,
   Database, FileDiff, FileText, FolderOpen, Globe, HelpCircle, Image as ImageIcon,
   Languages, LayoutGrid, LayoutPanelLeft, LayoutTemplate, ListChecks, LogOut,
@@ -8,8 +9,19 @@ import {
   ArrowUp, Cpu, Download, Eye, Paperclip, Square, ShieldCheck, Zap,
   Ban, Brain, Check, ChevronDown, ChevronUp, FilePen, GitBranch, Link2, Plug,
   RefreshCw, Copy, Wrench, ExternalLink, Undo2, Store, Bell, LineChart, Package, Wallet, PieChart, Mail,
+  ChevronRight, ChevronLeft, ArrowRight, ArrowUpRight, TrendingUp, Star, AlertTriangle, Info, Maximize2,
+  ArrowLeftRight, Leaf, Trash2, Pencil, ArrowDown, CircleCheck, CircleDot, Circle,
+  MousePointerClick, Coins, Percent, Gauge, ShoppingBag, Hash,
   type LucideIcon,
 } from "lucide-react";
+import type { ComponentType } from "react";
+import {
+  AdTermsGlyph, AuditGlyph, CompetitorGlyph, HistoryGlyph, KeywordGlyph, ReviewsGlyph, RewriteGlyph,
+  SelectionGlyph, TrafficGlyph, type GlyphProps,
+} from "./toolGlyphs";
+
+/** lucide 的图标和自己画的（components/toolGlyphs）都满足这个形状。 */
+type IconComponent = LucideIcon | ComponentType<GlyphProps>;
 
 /**
  * 全站图标表。
@@ -28,12 +40,13 @@ import {
  * 存进配置、传过 props、出现在 JSON 里。所以注册表里存**名字**，这里做唯一的
  * 名字→组件映射。认不出的名字回落到一个中性图标，绝不崩、也绝不留空白。
  */
-const ICONS: Record<string, LucideIcon> = {
+const ICONS: Record<string, IconComponent> = {
   // ── 一级项 ──
   // 「新建任务」是侧栏唯一的主动作，用⊕（"加一个新的"）比✎（"编辑"）更直白 ——
   // 和参考实现（DeepSeek Harness 的「新会话」）一致。
   "new-task": CirclePlus,
   console: MessageCircleQuestion,
+  menu: Menu,
   capability: Blocks,
   approval: ClipboardCheck,
   schedule: Timer,
@@ -133,6 +146,45 @@ const ICONS: Record<string, LucideIcon> = {
   regenerate: RefreshCw,
   external: ExternalLink,
   rewind: Undo2,
+  // ── v4 精装：替掉界面里残留的字符图标（▸ ▾ → ✕ ▲ ▼ ★ ⤢ ✓ ❦ ⇄ ‹）──
+  "chev-right": ChevronRight,
+  "chev-left": ChevronLeft,
+  "arrow-right": ArrowRight,
+  "arrow-up-right": ArrowUpRight,
+  "trend-up": TrendingUp,
+  "trend-down": TrendingDown,
+  star: Star,
+  check: Check,
+  alert: AlertTriangle,
+  info: Info,
+  maximize: Maximize2,
+  x: X,
+  swap: ArrowLeftRight,
+  trash: Trash2,
+  edit: Pencil,
+  "arrow-up": ArrowUp,
+  "arrow-down": ArrowDown,
+  leaf: Leaf,
+  "circle-check": CircleCheck,
+  "circle-dot": CircleDot,
+  circle: Circle,
+  // ── v4.1 KPI 卡右上角的图标块（数据语义）──
+  click: MousePointerClick,
+  coins: Coins,
+  percent: Percent,
+  gauge: Gauge,
+  orders: ShoppingBag,
+  hash: Hash,
+  // ── 分析工具（自己画的一套，见 components/toolGlyphs：同一笔触、每个只有一处强调色）──
+  "an-audit": AuditGlyph,
+  "an-selection": SelectionGlyph,
+  "an-adterms": AdTermsGlyph,
+  "an-keyword": KeywordGlyph,
+  "an-competitor": CompetitorGlyph,
+  "an-traffic": TrafficGlyph,
+  "an-reviews": ReviewsGlyph,
+  "an-rewrite": RewriteGlyph,
+  "an-history": HistoryGlyph,
 };
 
 /** 认不出的名字用它。留空白比画错更难排查。 */

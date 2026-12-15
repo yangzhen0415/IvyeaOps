@@ -1,7 +1,8 @@
+import Icon from "../../components/Icon";
 import { Button, Segmented, Select as DsSelect } from "../../components/ds";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { api } from "../../api/client";
+import { createSkill } from "../../api/skill";
 import {
   architectPlan,
   architectGenerate,
@@ -182,11 +183,11 @@ export default function IdeaSkill({ embedded }: { embedded?: boolean } = {}) {
     setSaving(true);
     setError("");
     try {
-      await api.post("/skill/item", {
+      await createSkill({
         name: generated.category
           ? `${generated.category}/${generated.name}`
           : generated.name,
-        description: generated.frontmatter?.description || "",
+        description: String(generated.frontmatter?.description || ""),
         body: generated.body,
         frontmatter_extras: generated.frontmatter,
       });
@@ -347,7 +348,7 @@ export default function IdeaSkill({ embedded }: { embedded?: boolean } = {}) {
                 <input type="checkbox" checked={!!inp.required}
                   onChange={(e) => patchInput(i, { required: e.target.checked })} />必填
               </label>
-              <button className="tbtn" style={{ fontSize: "var(--fs-11)" }} onClick={() => removeInput(i)}>✕</button>
+              <button className="tbtn" onClick={() => removeInput(i)} aria-label="移除"><Icon name="x" size={14} /></button>
             </div>
           ))}
           <button className="tbtn" style={{ fontSize: "var(--fs-11)", marginBottom: 10 }} onClick={addInput}>+ 添加参数</button>
@@ -386,7 +387,7 @@ export default function IdeaSkill({ embedded }: { embedded?: boolean } = {}) {
           {/* validation banner */}
           {generated.validation && !generated.validation.ok && (
             <div className="market-error" style={{ marginBottom: 10 }}>
-              ⚠ 自检发现未能自动修复的问题（已修复 {generated.validation.attempts} 次）：
+              <Icon name="alert" size={13} className="rf-ic-inline" />自检发现未能自动修复的问题（已修复 {generated.validation.attempts} 次）：
               <ul style={{ margin: "4px 0 0", paddingLeft: 18 }}>
                 {generated.validation.errors.map((e, i) => <li key={i}>{e}</li>)}
               </ul>

@@ -6,6 +6,14 @@ import "./VideoConnection.css";
 
 type State = "loading" | "missing" | "ready" | "error";
 
+export function videoErrorDetail(detail?: string): string {
+  if (!detail || !/AccessDenied\.Unpurchased/i.test(detail) || detail.includes("尚未开通百炼服务")) return detail || "";
+  // Older jobs retain the provider code and request ID but predate this guidance.
+  const guide = "当前阿里云账号尚未开通百炼服务或不具备该模型的使用资格。请由阿里云主账号或具备开通权限的 RAM 账号登录百炼北京模型控制台，完成实名认证并开通服务，再核对当前业务空间和 API Key 的视频模型权限。";
+  const legacy = "访问被拒绝，请核对当前业务空间的视频模型权限。";
+  return detail.includes(legacy) ? detail.replace(legacy, guide) : detail + "\n" + guide;
+}
+
 export async function readVideoReady(signal?: AbortSignal) {
   const { data } = await api.get("/video-studio/config", { signal, params: { t: Date.now() } });
   if (typeof data?.ready !== "boolean") throw new Error("无法确认视频配置");

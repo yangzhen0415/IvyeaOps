@@ -1,12 +1,14 @@
-import { lazy, Suspense, useEffect, useState } from "react";
-import { api } from "../../../api/client";
+import { Suspense, useEffect, useState } from "react";
+import { lazyRetry } from "../../../lib/lazyRetry";
+import { getSettings, patchSettings, type HubSettings } from "../../../api/settings";
 import { checkConnection, getConnections, type ConnItem } from "../../../api/connections";
 import { errText } from "../../../lib/errText";
 import { Field, SecretInput, Tag, TxtInput } from "./fields";
 import Fold from "./Fold";
 import { ConnStatusBar } from "./ConnStatus";
 
-const LingXingConfig = lazy(() => import("../LingXingConfig"));
+const LingXingConfig = lazyRetry(() => import("../LingXingConfig"));
+const LingxingAccounts = lazyRetry(() => import("./LingxingAccounts"));
 
 /**
  * 领星连接：只问 AppID + AppSecret，点「连接」就真去读一次店铺列表。
@@ -34,8 +36,7 @@ export default function LingxingPanel({ item, onItem }: {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const loadCfg = async () => {
-    const r = await api.get("/settings");
-    const s = r.data.settings || {};
+    const s = (await getSettings()).settings || {};
     setCfg(s);
     setAppid(s.lingxing_openapi_appid || "");
   };
@@ -55,13 +56,13 @@ export default function LingxingPanel({ item, onItem }: {
     if (!secret.trim() && !hasSecret) { setMsg({ ok: false, text: "先填 AppSecret" }); return; }
     setBusy("connect"); setMsg(null);
     try {
-      const patch: Record<string, unknown> = { lingxing_openapi_appid: appid.trim() };
+      const patch: Partial<HubSettings> = { lingxing_openapi_appid: appid.trim() };
       if (secret.trim()) patch.lingxing_openapi_secret = secret.trim();
-      await api.patch("/settings", { settings: patch });
+      await patchSettings(patch);
       setSecret("");
       let it = await checkConnection("lingxing", true);
       if (it.state === "ok" && !cfg?.lingxing_enabled) {
-        await api.patch("/settings", { settings: { lingxing_enabled: true } });
+        await patchSettings({ lingxing_enabled: true });
         it = await checkConnection("lingxing", false);
         setMsg({ ok: true, text: "已连上，并打开了只读数据。写操作仍然关着。" });
       }
@@ -102,6 +103,16 @@ export default function LingxingPanel({ item, onItem }: {
         </button>
         {msg && <span className={"hs-test-result " + (msg.ok ? "ok" : "err")}>{msg.text}</span>}
       </div>
+
+      {/* 多个领星账号：另一家公司 / 另一个品牌的领星。只有主账号配好之后才有意义 */}
+      {hasSecret && (
+        <Fold id="lingxing-accounts" title="更多领星账号" summary="另一家公司或品牌的领星，店铺会合并到各板块"
+          nav={false} sub>
+          <Suspense fallback={<div className="skeleton line lg" />}>
+            <LingxingAccounts />
+          </Suspense>
+        </Fold>
+      )}
 
       {/* 单独用（我的店铺齿轮弹窗）时默认展开：去那里的人多半就是来调执行档位、预热这些的 */}
       <Fold id="lingxing-advanced" title="高级设置" summary="数据开关 · 执行档位 · 预热 · 优化参数 · 复核模型"

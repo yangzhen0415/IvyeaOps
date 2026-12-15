@@ -122,7 +122,7 @@
    "哪一步在做"这些真信息，不是装饰。换成 #5B9334 之后是 3.5:1（纯白底 3.7:1）。
    月岩自己那份 --ivy 留在下面的块里（同值），改动前后逐字一致。 */
 [data-theme=quiet-light],[data-theme=mendao-light],[data-theme=lucent-light]{--ivy:#5B9334}
-[data-theme=ivy-light]{--ivy:#3d5a2a}
+[data-family="ivy"]{--ivy:#3d5a2a}
 
 /* ── Moonstone (light) ── */
 [data-theme=light]{
@@ -303,7 +303,7 @@
  * 三处和其余 16 套不一样的地方，都是有意的：
  *
  * ① **表面是不透明的。** 其余 16 套的 --bg/--bg1/--bg2/--bg3 是半透明 rgba，
- *    层次靠底下那张 /art/bg.png 叠出来。门道语汇里没有背景画的位置，所以
+ *    层次靠底下那张 /art/bg.webp 叠出来。门道语汇里没有背景画的位置，所以
  *    --bg-cover 设成不透明（把画完全盖住）、颗粒和暖角晕关掉，四级表面
  *    改用四支实色（canvas→paper→wash→sink）自己拉开层次。
  *
@@ -445,7 +445,7 @@
  *    lucent-skin.css 按元素点名分配。
  * ═══════════════════════════════════════════════════════════════════════ */
 [data-theme="lucent-light"],
-[data-theme="ivy-light"],
+:is([data-family="ivy"], [data-family="zhumo"]),
 [data-theme="lucent-dark"]{
   /* 四级表面：全部不透明（半透明只出现在材质那四档里，见 lucent-tokens.css） */
   --bg:var(--lc-canvas);--bg1:var(--lc-paper);--bg2:var(--lc-wash);--bg3:var(--lc-sink);
@@ -495,7 +495,7 @@
 /* ─────────────────────────────────────────────────────────────────
    GLOBAL BASE — painting faintly visible under theme color overlay
    Layer stack (back → front):
-     [bg.png]  ← painting at ~9% through --bg-cover
+     [bg.webp] ← painting at ~9% through --bg-cover
      [--bg-cover linear-gradient]  ← 91% opaque theme color
      body::before  ← warm corner vignette (lighten z-99)
      body::after   ← color-dodge fractalNoise grain (z-101)
@@ -503,8 +503,16 @@
 html{height:100%;background:var(--bg);color:var(--t);font-family:var(--font);font-size:var(--fs-13);overflow:hidden;
      -webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:optimizeLegibility}
 body{height:100%;
-     background:linear-gradient(var(--bg-cover),var(--bg-cover)),url('/art/bg.png') center/cover no-repeat;
+     background:linear-gradient(var(--bg-cover),var(--bg-cover));
      color:var(--t);font-family:var(--font);font-size:var(--fs-13);overflow:hidden}
+/* 背景画只挂给 classic 皮肤（旧 16 套，层次靠这张画叠出来）。
+   **反过来写是故意的**：以前是默认就挂、各皮肤再用 background-image:none 摘掉。
+   可 data-skin 是 main.tsx 执行后才打上的，首屏 CSS 先到、JS 还在路上时，浏览器按
+   「无主题」算样式，图已经开始下了 —— 默认主题常春藤根本看不见它，却每个新访客
+   （包括登录页）都白拉一张（原 PNG 2.2MB，跨境 5 秒多）。现在没有 data-skin=classic
+   就不会请求它。 */
+html[data-skin="classic"] body{
+     background:linear-gradient(var(--bg-cover),var(--bg-cover)),url('/art/bg.webp') center/cover no-repeat}
 /* zoom: 全局字号缩放（用户在系统配置里调，见 lib/appearance.ts）。CSS zoom 清晰不糊，
    Chromium/Edge(Windows 默认浏览器)完美支持；覆盖主 UI + agents + cloudcli + 固定定位模态。 */
 /* 高度：① 用 dvh(动态视口高)而非 % —— 手机上 % 链会解析成"大视口"(比可见区大)，导致内部滚动
@@ -587,7 +595,7 @@ body::after{
 /* 导航项。原来 6px 上下内边距 + 11px 字，密而不好点；选中靠左边一条 2px 竖线，
    在浅色主题下几乎看不见。改成参考图的做法：整块圆角底 + 更重的字。 */
 .ni{display:flex;align-items:center;gap:10px;padding:8px 10px;margin:1px 8px;border-radius:8px;
-  cursor:pointer;color:var(--t2);font-size:var(--fs-115);transition:background .12s,color .12s;
+  cursor:pointer;color:var(--t2);font-size:var(--fs-115);
   white-space:nowrap;text-decoration:none}
 .ni:hover{color:var(--t);background:var(--bg2)}
 .ni.active{color:var(--t);background:var(--bg3);font-weight:600}
@@ -608,7 +616,6 @@ body::after{
 .sb.collapsed .sb-logo{padding:0;justify-content:center}
 .sb.collapsed .sb-logo-name{display:none}
 .sb.collapsed .sb-toggle{padding:3px 8px;font-size:var(--fs-11)}
-.sb.collapsed .ns{display:none}
 .sb.collapsed .ni{justify-content:center;padding:8px 0;margin:1px 6px;gap:0;border-left-width:0;border-right:2px solid transparent}
 .sb.collapsed .ni.active{border-left-width:0;border-right-color:var(--acc)}
 .sb.collapsed .ni-label{display:none}
@@ -790,7 +797,6 @@ body::after{
 /* --- TERMINAL --- */
 .term{background:var(--term-bg);border:1px solid var(--b);border-radius:var(--r);font-family:'JetBrains Mono','Fira Code','SF Mono',Consolas,monospace;font-size:var(--fs-12);display:flex;flex-direction:column}
 .term-bar{padding:7px 12px;border-bottom:1px solid var(--term-bar);display:flex;align-items:center;gap:4px}
-.term-dot{width:8px;height:8px;border-radius:50%}
 .term-out{flex:1;overflow-y:auto;padding:10px 12px;color:var(--term-fg);line-height:1.7;min-height:200px}
 .term-out::-webkit-scrollbar{width:2px}
 .term-out::-webkit-scrollbar-thumb{background:var(--b2)}
@@ -842,13 +848,13 @@ body::after{
 .bar:hover{background:color-mix(in srgb, var(--acc) 45%, transparent)}
 
 /* --- MISC --- */
-.inp{background:var(--bg2);border:1px solid var(--b);border-radius:var(--r);padding:6px 10px;color:var(--t);font-family:var(--font);font-size:var(--fs-11);outline:none;width:100%;transition:border-color .1s}
+.inp{background:var(--bg2);border:1px solid var(--b);border-radius:var(--r);padding:6px 10px;color:var(--t);font-family:var(--font);font-size:var(--fs-11);outline:none;width:100%}
 .inp:focus{border-color:var(--b2)}
 .inp::placeholder{color:var(--t3)}
 .sl{font-size:var(--fs-9);color:var(--t3);letter-spacing:.1em;text-transform:uppercase;margin-bottom:8px;margin-top:14px}
 .sl:first-child{margin-top:0}
 .divider{height:1px;background:var(--b);margin:12px 0}
-.spin{display:inline-block;width:9px;height:9px;border:1.5px solid var(--b2);border-top-color:var(--acc);border-radius:50%;animation:spin .6s linear infinite;vertical-align:middle}
+.spin{display:inline-block;width:9px;height:9px;border:1.5px solid var(--b2);border-top-color:var(--acc);border-radius:50%;vertical-align:middle}
 @keyframes spin{to{transform:rotate(360deg)}}
 .log-line{font-size:var(--fs-10);color:var(--t3);padding:2px 0;border-bottom:1px solid var(--b);line-height:1.6}
 .log-line:last-child{border-bottom:none}
@@ -1175,7 +1181,7 @@ body::after{
 
 /* Agent picker cards (grid of choices) */
 .ap-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px}
-.ap-card{text-align:left;padding:10px 11px;border-radius:var(--r);border:1px solid var(--b);background:var(--bg1);color:var(--t);cursor:pointer;font-size:var(--fs-11);font-family:var(--font);transition:all .1s;display:flex;flex-direction:column;gap:4px}
+.ap-card{text-align:left;color:var(--t);cursor:pointer;font-size:var(--fs-11);font-family:var(--font);transition:all .1s;display:flex;flex-direction:column;gap:4px}
 .ap-card:hover:not(:disabled){border-color:var(--b2);background:var(--bg3)}
 .ap-card.active{border-color:var(--acc);background:color-mix(in srgb, var(--acc) 6%, transparent)}
 .ap-card.active .apc-name{color:var(--acc)}
@@ -2301,8 +2307,9 @@ body::after{
 .market-history-backdrop{position:fixed;inset:0;z-index:490;background:rgba(0,0,0,.35);backdrop-filter:blur(1px)}
 
 /* Drawer */
-.market-history-drawer{position:fixed;top:0;right:0;bottom:0;width:300px;background:var(--bg1);border-left:1px solid var(--b);z-index:491;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .22s ease;box-shadow:-8px 0 32px rgba(0,0,0,.25)}
-.market-history-drawer.open{transform:translateX(0)}
+/* 阴影只在打开时给：关着时抽屉平移到屏外，但 -8px 的投影还会探进视口，页面右边缘一直挂着一条灰影 */
+.market-history-drawer{position:fixed;top:0;right:0;bottom:0;width:300px;background:var(--bg1);border-left:1px solid var(--b);z-index:491;display:flex;flex-direction:column;transform:translateX(100%);transition:transform .22s ease,box-shadow .22s ease;box-shadow:none}
+.market-history-drawer.open{transform:translateX(0);box-shadow:-8px 0 32px rgba(0,0,0,.18)}
 
 /* Drawer header */
 .market-history-hd{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--b);flex-shrink:0}
@@ -2360,7 +2367,6 @@ body::after{
 
 @media (max-width: 680px) {
   .market-page{padding:0;gap:8px}
-  .market-header{gap:6px}
   .market-title{font-size:var(--fs-12)}
   .market-mode-btn{padding:4px 10px;font-size:var(--fs-11)}
 
@@ -2654,7 +2660,7 @@ body::after{
 }
 
 /* ─── Home cockpit shell ─────────────────────────────────────────────────────── */
-.home-cockpit{display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden}
+.home-cockpit{display:flex;flex-direction:column;min-height:100%}
 .home-topbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;flex-shrink:0;padding:14px 20px 10px}
 .home-title{font-size:var(--fs-13);font-weight:600;color:var(--t);letter-spacing:.06em;margin-right:auto;display:flex;align-items:center;gap:10px;white-space:nowrap}
 .home-date{font-size:var(--fs-10);color:var(--t3);font-weight:400;letter-spacing:.03em}
@@ -3123,7 +3129,9 @@ body::after{
 .image-translate-page,
 .image-translate-layout,
 .image-translate-panel{min-width:0;max-width:100%}
-.image-translate-page{overflow-x:hidden}
+/* clip 而不是 hidden：hidden 会把外框变成滚动容器（另一轴也跟着变 auto），吸顶页头的 -28px 上沿被它裁掉，
+   标题只剩下半截（2026-12-10 用户截图）。clip 只裁横向、不成滚动容器 */
+.image-translate-page{overflow-x:clip}
 .image-translate-primary-action{white-space:normal;line-height:1.45}
 
 @media (max-width: 720px){
@@ -3732,8 +3740,7 @@ button.af-line:hover{background:var(--bg2)}
    11px 内边距 —— 于是 ✓ 和文字各占一行，一条回执就是一张 ~90px 高的卡。而
    「本会话同类都批准」那一档一轮里能连批十几次，屏幕就全被它占满了。
    （连着的同一种决定还会先被 groupApprovals 并成一条。） */
-.cs-approval-done{display:flex;align-items:center;gap:6px;padding:1px 0;
-  font-size:var(--fs-9);color:var(--t3);line-height:1.6}
+.cs-approval-done{display:flex;padding:1px 0;line-height:1.6}
 .cs-approval-done .cs-icon{color:var(--acc);flex-shrink:0}
 .cs-approval-done.is-deny .cs-icon{color:var(--red)}
 .cs-approval-head{display:flex;align-items:center;gap:7px;font-size:var(--fs-12);color:var(--t)}
@@ -3759,7 +3766,7 @@ button.af-line:hover{background:var(--bg2)}
 
 /* ── 跟进建议 ────────────────────────────────────────────────────────────── */
 .cc-followups{display:flex;flex-direction:column;gap:6px;max-width:min(92%,860px)}
-.cc-followups-head{font-size:var(--fs-11);color:var(--t3);display:flex;align-items:center;gap:6px}
+.cc-followups-head{font-size:var(--fs-11);color:var(--t3)}
 .cc-followup{text-align:left;padding:8px 12px;border:1px solid var(--b);border-radius:var(--r);
   background:var(--bg1);color:var(--t2);font-family:var(--font);font-size:var(--fs-115);cursor:pointer;
   transition:all var(--dur) var(--ease)}
@@ -4053,7 +4060,6 @@ button.af-line:hover{background:var(--bg2)}
   border-bottom:1px solid var(--b);flex-wrap:wrap}
 .cap-section-head b{font-size:var(--fs-125);color:var(--t)}
 .cap-section-head span{font-size:var(--fs-105);color:var(--t3)}
-.cap-empty{font-size:var(--fs-11);color:var(--t3);line-height:1.8;padding:10px 0}
 .cap-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(268px,1fr));gap:9px}
 .cap-card{border:1px solid var(--b);border-radius:var(--r);background:var(--bg2);padding:10px 12px;
   display:flex;flex-direction:column;gap:6px;
@@ -4366,6 +4372,8 @@ html:is([data-skin="quiet"],[data-skin="lucent"],[data-skin="flat"]) .sb-workspa
    看着在、实际什么也没做（验证台读 computed 抓到的就是这个）。留着这个变量在
    最前面，是为了以后真定义了它能直接生效。Consolas 是 Windows 上的兜底。 */
 .sb-sess-src.src-cli{font-family:var(--font-mono,ui-monospace,SFMono-Regular,Menlo,Consolas,monospace)}
+/* 外部智能体会话：只放短名（Claude / Codex），左栏窄，标题不能被它挤没 */
+.sb-sess-src.src-agent{max-width:5.5em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* ── 定时任务（pages/workbench/Schedules.tsx）───────────────────────────── */
 .sch-notice{display:flex;gap:8px;align-items:flex-start;margin:10px 0 12px;padding:9px 12px;
@@ -5807,3 +5815,9 @@ html:is([data-skin="quiet"],[data-skin="lucent"],[data-skin="flat"]) .sb-workspa
 .cc-user:hover .cc-rewind,.cc-rewind:focus-visible{opacity:1}
 .cc-rewind:hover{color:var(--acc)}
 @media (hover:none){.cc-rewind{opacity:1}}
+/* 自定义数据源：常用预设 + 登录授权（ADR-0058） */
+.cds-presets{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.cds-preset{font:inherit;font-size:13px;padding:4px 12px;border:1px solid var(--x-line,#e5e7eb);border-radius:999px;background:var(--x-card,#fff);color:var(--x-ink,#1f2329);cursor:pointer}
+.cds-preset:hover{border-color:var(--x-brand,#188042);color:var(--x-brand,#188042)}
+.cds-preset-note{margin-bottom:10px}
+.cds-oauth{display:flex;align-items:center;gap:10px;flex-wrap:wrap;min-height:34px}

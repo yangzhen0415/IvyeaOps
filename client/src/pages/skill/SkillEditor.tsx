@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState, lazy, Suspense } from "react";
+import Icon from "../../components/Icon";
+import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
+import { lazyRetry } from "../../lib/lazyRetry";
 import { useSearchParams } from "react-router-dom";
 import {
   getSkill,
@@ -15,8 +17,8 @@ import { errText } from "../../lib/errText";
 
 // Code-split the editor: CodeMirror6 + language packs weigh ~240KB gzip,
 // we only pay that on first skill open, not on stats/list pages.
-const CodeEditor = lazy(() => import("./CodeEditor"));
-const SnapshotPanel = lazy(() => import("./snapshots/SnapshotPanel"));
+const CodeEditor = lazyRetry(() => import("./CodeEditor"));
+const SnapshotPanel = lazyRetry(() => import("./snapshots/SnapshotPanel"));
 
 export type SkillEditorProps = {
   name: string;
@@ -225,9 +227,9 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
       <aside className="sks-detail">
         <header className="sks-detail-head">
           <span className="n">{name}</span>
-          <button className="tbtn" onClick={onClose}>✕</button>
+          <button className="tbtn" onClick={onClose} aria-label="关闭"><Icon name="x" size={15} /></button>
         </header>
-        <div className="sks-error">⚠ {detailErr ?? "未知错误"}</div>
+        <div className="sks-error rf-warn-line"><Icon name="alert" size={14} />{detailErr ?? "未知错误"}</div>
       </aside>
     );
   }
@@ -270,7 +272,7 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
               </button>
             </>
           )}
-          <button className="tbtn" onClick={onClose} title="关闭">✕</button>
+          <button className="tbtn" onClick={onClose} title="关闭" aria-label="关闭"><Icon name="x" size={15} /></button>
         </div>
       </header>
 
@@ -334,7 +336,7 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
           </div>
           <div className="sks-editor-pane">
             {loadingFile && <div className="sks-loading">文件加载中…</div>}
-            {fileErr && <div className="sks-error">⚠ {fileErr}</div>}
+            {fileErr && <div className="sks-error rf-warn-line"><Icon name="alert" size={14} />{fileErr}</div>}
             {!loadingFile && !fileErr && isBinary && (
               <div className="sks-empty">二进制文件({activePath})无法在线编辑。</div>
             )}

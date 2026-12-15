@@ -1,5 +1,6 @@
+import { lazyRetry } from "./lib/lazyRetry";
 import CreativeShell from "./pages/workbench/CreativeShell";
-import { createContext, lazy, Suspense, useContext, useEffect, useState } from "react";
+import { createContext, Suspense, useContext, useEffect, useState } from "react";
 import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
 import ErrorBoundary from "./components/ErrorBoundary";
@@ -8,58 +9,59 @@ import AutoFixProvider from "./components/AutoFixProvider";
 import Login from "./pages/Login";
 import NotFound from "./pages/NotFound";
 import Home from "./pages/workbench/Home";
-const AuditLog = lazy(() => import("./pages/workbench/AuditLog"));
-const PersonalOps = lazy(() => import("./pages/workbench/PersonalOps"));
+const AuditLog = lazyRetry(() => import("./pages/workbench/AuditLog"));
+const PersonalOps = lazyRetry(() => import("./pages/workbench/PersonalOps"));
 import Overview from "./pages/workbench/Home";
 import Setup from "./pages/Setup";
 // Workbench boards are lazy-loaded (each becomes its own chunk fetched on first
 // navigation), so the initial bundle no longer ships every board up front. The
 // Suspense boundary lives in MainLayout (around <Outlet/> and the persistent /
 // keep-alive boards). Home / Login / NotFound / Setup stay eager (shell).
-const ProductSelection = lazy(() => import("./pages/workbench/ProductSelection"));
-const CargoSimulator = lazy(() => import("./pages/workbench/CargoSimulator"));
-const ProductContent = lazy(() => import("./pages/workbench/ProductContent"));
-const StudioTools = lazy(() => import("./pages/workbench/StudioTools"));
-const AmazonImageStudio = lazy(() => import("./pages/workbench/AmazonImageStudio"));
-const CharacterStudio = lazy(() => import("./pages/workbench/CharacterStudio"));
-const VideoTemplates = lazy(() => import("./pages/workbench/VideoTemplates"));
-const VideoStudio = lazy(() => import("./pages/workbench/VideoStudio"));
-const VideoTools = lazy(() => import("./pages/workbench/VideoTools"));
-const MarketingStudio = lazy(() => import("./pages/workbench/MarketingStudio"));
-const DeveloperApi = lazy(() => import("./pages/workbench/DeveloperApi"));
-const Tools = lazy(() => import("./pages/workbench/Tools"));
-const SkillStudio = lazy(() => import("./pages/workbench/Capabilities"));
-const StatsOverview = lazy(() => import("./pages/workbench/Home"));
-const SkillBrowse = lazy(() => import("./pages/skill/SkillBrowse"));
-const TrashList = lazy(() => import("./pages/skill/TrashList"));
-const SettingsPage = lazy(() => import("./pages/skill/SettingsPage"));
-const ListingWorkbench = lazy(() => import("./pages/workbench/listing/ListingWorkbench"));
-const Market = lazy(() => import("./pages/workbench/Market"));
-const Playbook = lazy(() => import("./pages/workbench/Playbook"));
-const HubSettings = lazy(() => import("./pages/workbench/HubSettings"));
+const ProductSelection = lazyRetry(() => import("./pages/workbench/ProductSelection"));
+const CargoSimulator = lazyRetry(() => import("./pages/workbench/CargoSimulator"));
+const ProductContent = lazyRetry(() => import("./pages/workbench/ProductContent"));
+const StudioTools = lazyRetry(() => import("./pages/workbench/StudioTools"));
+const AmazonImageStudio = lazyRetry(() => import("./pages/workbench/AmazonImageStudio"));
+const CharacterStudio = lazyRetry(() => import("./pages/workbench/CharacterStudio"));
+const VideoTemplates = lazyRetry(() => import("./pages/workbench/VideoTemplates"));
+const VideoStudio = lazyRetry(() => import("./pages/workbench/VideoStudio"));
+const VideoTools = lazyRetry(() => import("./pages/workbench/VideoTools"));
+const MarketingStudio = lazyRetry(() => import("./pages/workbench/MarketingStudio"));
+const DeveloperApi = lazyRetry(() => import("./pages/workbench/DeveloperApi"));
+const KeywordStrategy = lazyRetry(() => import("./pages/workbench/KeywordStrategy"));
+const Tools = lazyRetry(() => import("./pages/workbench/Tools"));
+const SkillStudio = lazyRetry(() => import("./pages/workbench/Capabilities"));
+const StatsOverview = lazyRetry(() => import("./pages/workbench/Home"));
+const SkillBrowse = lazyRetry(() => import("./pages/skill/SkillBrowse"));
+const TrashList = lazyRetry(() => import("./pages/skill/TrashList"));
+const SettingsPage = lazyRetry(() => import("./pages/skill/SettingsPage"));
+const ListingWorkbench = lazyRetry(() => import("./pages/workbench/listing/ListingWorkbench"));
+const Market = lazyRetry(() => import("./pages/workbench/Market"));
+const Playbook = lazyRetry(() => import("./pages/workbench/Playbook"));
+const HubSettings = lazyRetry(() => import("./pages/workbench/HubSettings"));
 
-const MarketDashboard = lazy(() => import("./pages/workbench/Home"));
-const StoreDashboard = lazy(() => import("./pages/workbench/Home").then(m => ({default:m.Store})));
-const Console = lazy(() => import("./pages/workbench/Console"));
-const Automation = lazy(() => import("./pages/workbench/Automation"));
-const Inbox = lazy(() => import("./pages/workbench/Inbox"));
-const BiPage = lazy(() => import("./pages/workbench/bi/BiPage"));
-const AsinDetail = lazy(() => import("./pages/workbench/AsinDetail"));
-const Capabilities = lazy(() => import("./pages/workbench/Capabilities"));
-const Approvals = lazy(() => import("./pages/workbench/Approvals"));
+const MarketDashboard = lazyRetry(() => import("./pages/workbench/Home"));
+const StoreDashboard = lazyRetry(() => import("./pages/workbench/Home").then(m => ({default:m.Store})));
+const Console = lazyRetry(() => import("./pages/workbench/Console"));
+const Automation = lazyRetry(() => import("./pages/workbench/Automation"));
+const Inbox = lazyRetry(() => import("./pages/workbench/Inbox"));
+const BiPage = lazyRetry(() => import("./pages/workbench/bi/BiPage"));
+const AsinDetail = lazyRetry(() => import("./pages/workbench/AsinDetail"));
+const Capabilities = lazyRetry(() => import("./pages/workbench/Capabilities"));
+const Approvals = lazyRetry(() => import("./pages/workbench/Approvals"));
 
-const UserManual = lazy(() => import("./pages/workbench/UserManual"));
-const PersonalConnections = lazy(() => import("./pages/workbench/PersonalConnections"));
-const FreightQuote = lazy(() => import("./pages/workbench/FreightQuote"));
-const Users = lazy(() => import("./pages/workbench/Users"));
-const ImageGen = lazy(() => import("./pages/workbench/ImageGen"));
-const ImageTranslate = lazy(() => import("./pages/workbench/ImageTranslate"));
-const PatentLookup = lazy(() => import("./pages/workbench/PatentLookup"));
-const IdeaSkill = lazy(() => import("./pages/workbench/IdeaSkill"));
-const SkillTools = lazy(() => import("./pages/workbench/SkillTools"));
-const SkillHub = lazy(() => import("./pages/workbench/SkillHub"));
-const DeepAnalysis = lazy(() => import("./pages/workbench/DeepAnalysis"));
-const LingXing = lazy(() => import("./pages/workbench/LingXingRedirect"));
+const UserManual = lazyRetry(() => import("./pages/workbench/UserManual"));
+const PersonalConnections = lazyRetry(() => import("./pages/workbench/PersonalConnections"));
+const FreightQuote = lazyRetry(() => import("./pages/workbench/FreightQuote"));
+const Users = lazyRetry(() => import("./pages/workbench/Users"));
+const ImageGen = lazyRetry(() => import("./pages/workbench/ImageGen"));
+const ImageTranslate = lazyRetry(() => import("./pages/workbench/ImageTranslate"));
+const PatentLookup = lazyRetry(() => import("./pages/workbench/PatentLookup"));
+const IdeaSkill = lazyRetry(() => import("./pages/workbench/IdeaSkill"));
+const SkillTools = lazyRetry(() => import("./pages/workbench/SkillTools"));
+const SkillHub = lazyRetry(() => import("./pages/workbench/SkillHub"));
+const DeepAnalysis = lazyRetry(() => import("./pages/workbench/DeepAnalysis"));
+const LingXing = lazyRetry(() => import("./pages/workbench/LingXingRedirect"));
 import { me } from "./api/client";
 import { getSetupStatus, type SetupChecks } from "./api/setup";
 
@@ -241,6 +243,7 @@ export default function App() {
             <Route path="listing" element={<Navigate to="/" replace />} />
             <Route path="freight" element={<FreightQuote />} />
             <Route path="market" element={<Market />} />
+            <Route path="keywords" element={<KeywordStrategy />} />
             <Route path="playbook" element={<Navigate to="/" replace />} />
             <Route path="users" element={<AdminPage><Users /></AdminPage>} />
             <Route path="audit" element={<AdminPage><AuditLog /></AdminPage>} />

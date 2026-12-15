@@ -1,3 +1,4 @@
+import Icon from "../Icon";
 /**
  * 侧边栏的「工作区 + 会话」区 —— 对标 MyLevis 左下角那块。
  *
@@ -11,20 +12,22 @@ import { useAuth } from "../../App";
 import FolderPicker, { shortPath } from "./FolderPicker";
 import RunningMark from "./RunningMark";
 import {
+  ivyeaLiveSessions,
+} from "../../api/ivyeaAgent";
+import {
   CONSOLE_SESSIONS_CHANGED,
   consoleSessionDelete,
   consoleSessionPatch,
   consoleSessions,
   consoleWorkspaceCreate,
   consoleWorkspaceDelete,
-  ivyeaLiveSessions,
   notifyConsoleSessionsChanged,
   SOURCE_LABEL,
   SOURCE_PATH,
   type ConsoleSessionRow,
   type ConsoleSource,
   type ConsoleWorkspace,
-} from "../../api/ivyeaAgent";
+} from "../../api/consoleSessions";
 import { errText } from "../../lib/errText";
 
 const DEFAULT_WS = "默认工作区";
@@ -386,7 +389,7 @@ export default function SessionRail({
                   className="sb-ws-pick-x"
                   title="不绑目录"
                   onClick={(e) => { e.stopPropagation(); setNewWsPath(""); }}
-                >✕</span>
+                ><Icon name="x" size={12} /></span>
               )}
             </button>
           ) : (
@@ -407,7 +410,7 @@ export default function SessionRail({
                 没有别的组可切，折叠它也没有意义。 */}
             {!onlyDefaultWorkspace && (
             <button className="sb-ws-title" onClick={() => toggle(ws.name)}>
-              <span className="sb-ws-caret">{isOpen ? "▾" : "▸"}</span>
+              <span className="sb-ws-caret"><Icon name={isOpen ? "chev-down" : "chev-right"} size={13} /></span>
               {/* 展开态用打开的文件夹 —— 折叠箭头本身很小，图标跟着换态，
                   扫一眼就知道哪个组是开的。 */}
               {isOpen ? <FolderOpen className="sb-ws-ico" size={14} />
@@ -422,7 +425,7 @@ export default function SessionRail({
                   className="sb-ws-del"
                   title="删除工作区（会话不会被删）"
                   onClick={(e) => { e.stopPropagation(); void dropWorkspace(ws.name); }}
-                >✕</span>
+                ><Icon name="x" size={12} /></span>
               )}
             </button>
             )}
@@ -481,6 +484,10 @@ export default function SessionRail({
                       <RunningMark className="sb-sess-live" title="正在执行" />
                     )}
                     <span className="sb-sess-title">{r.title}</span>
+                    {r.agent && (
+                      /* 外部智能体跑的会话：续聊也由那一家接着跑，标出来免得以为是 IvyeaAgent */
+                      <span className="sb-sess-src src-agent" title={`这条会话由 ${r.agent} 跑`}>{r.agent.split(" ")[0]}</span>
+                    )}
                     {r.source && r.source !== "console" && (
                       <span className={"sb-sess-src src-" + r.source}>
                         {SOURCE_LABEL[r.source as ConsoleSource]}
@@ -491,7 +498,7 @@ export default function SessionRail({
                       className="sb-sess-del"
                       title="删除会话"
                       onClick={(e) => { e.stopPropagation(); void remove(r); }}
-                    >✕</span>
+                    ><Icon name="x" size={12} /></span>
                   </>
                 )}
               </div>

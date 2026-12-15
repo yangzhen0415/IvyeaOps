@@ -20,6 +20,7 @@ import re
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from app.services import custom_source_mcp as _mcp
+from app.services import custom_source_presets as _presets
 from app.services import custom_source_registry as _registry
 
 logger = logging.getLogger("ivyea.services.custom_source_provider")
@@ -144,22 +145,34 @@ def map_fields(node: Any, spec: Any) -> Dict[str, Any]:
     路径可以写成 ``"price"``，也可以写成 ``{"path": "price", "type": "number"}``。
     ``type`` 省略时按目标字段名推断：数值型字段名（price/bsr/rating…）自动走 _num，
     免得用户为每个字段都写一遍类型。
+
+    ``scale``：对方口径和我们不同时换算，比如对方给周搜索量、我们要月搜索量（×52/12）。
+    不换算的话数字差四倍多，交叉验证会把它判成「差异大」。
+
+    ``per``：两个字段相除（``{"path": "销售额", "per": "销量"}`` = 均价）。对方只给总额和总量时用（西柚类目搜索）。
     """
     out: Dict[str, Any] = {}
     if not isinstance(spec, dict):
         return out
     for target, rule in spec.items():
+        scale = None
         if isinstance(rule, dict):
             path = str(rule.get("path") or "")
             kind = str(rule.get("type") or "").lower()
             default = rule.get("default")
+            scale = _num(rule.get("scale"))
         else:
             path, kind, default = str(rule or ""), "", None
         value = resolve_path(node, path)
+        if isinstance(rule, dict) and rule.get("per"):
+            top, bottom = _num(value), _num(resolve_path(node, str(rule["per"])))
+            value = round(top / bottom, 2) if top is not None and bottom else None
         if value is None:
             value = default
-        if kind == "number" or (not kind and _looks_numeric(target)):
+        if kind == "number" or (not kind and _looks_numeric(target)) or scale is not None:
             value = _num(value)
+            if value is not None and scale is not None:
+                value = round(value * scale, 2)
         elif kind == "string" and value is not None:
             value = str(value)
         out[target] = value
@@ -184,15 +197,25 @@ def _recent_month() -> str:
     return (datetime.date.today().replace(day=1) - datetime.timedelta(days=1)).strftime("%Y%m")
 
 
+def _months_back(yyyymm: str, n: int) -> str:
+    y, m = int(yyyymm[:4]), int(yyyymm[4:])
+    k = y * 12 + (m - 1) - n
+    return f"{k // 12:04d}-{k % 12 + 1:02d}"
+
+
 def template_vars(**kwargs: Any) -> Dict[str, Any]:
     today = datetime.date.today()
     month = _recent_month()
     base: Dict[str, Any] = {
         "month": month,
         "month_dash": f"{month[:4]}-{month[4:]}",
+        "month_first": f"{month[:4]}-{month[4:]}-01",      # 最近完结月的 1 号（按月统计的接口要一个日期）
         "today": today.isoformat(),
         "days_ago_30": (today - datetime.timedelta(days=30)).isoformat(),
         "days_ago_7": (today - datetime.timedelta(days=7)).isoformat(),
+        "days_ago_365": (today - datetime.timedelta(days=365)).isoformat(),
+        # 最近完结月往前 11 个月（含两端共 12 个月），YYYY-MM
+        "month_ago_12": _months_back(month, 11),
     }
     base.update({k: v for k, v in kwargs.items() if v is not None})
     return base
@@ -231,14 +254,19 @@ class CustomProvider:
     # -- 基础设施 ------------------------------------------------------------
 
     def spec(self, capability: str) -> Optional[Dict[str, Any]]:
-        spec = (self.cfg.get("capabilities") or {}).get(capability)
+        # 已存的配置 + 提示表后来补的（见 custom_source_presets.runtime_spec）：不用每次改提示表都让用户重配
+        stored = (self.cfg.get("capabilities") or {}).get(capability)
+        spec = _presets.runtime_spec(str(self.cfg.get("url") or ""), capability,
+                                     stored if isinstance(stored, dict) else None)
         return spec if isinstance(spec, dict) else None
 
     def has(self, capability: str) -> bool:
         return self.spec(capability) is not None
 
     def _missing(self, capability: str) -> str:
-        return f"「{self.name}」未配置 {capability} 能力（系统配置 → 数据源 → 自定义数据源）"
+        # 用户看得懂的名字（「类目大盘」），不是 home_category 这种内部标识；并说清下一步
+        return (f"「{self.name}」没有接上「{_registry.cap_label(capability)}」这一项"
+                "（到 系统配置 → 数据源 点它的「自动配置」重新识别；对方没有这类数据就只能换数据源）")
 
     async def _call(self, spec: Dict[str, Any], variables: Dict[str, Any]) -> Any:
         async with _mcp.session(self.cfg) as state:
@@ -333,6 +361,10 @@ class CustomProvider:
         if not detail:
             return self._empty_pulse(asin, marketplace, f"「{self.name}」未返回该 ASIN 的商品详情")
         mapped = map_fields(detail, spec.get("fields") or {})
+        if not any(v not in (None, "") for v in mapped.values()):
+            # 调通了但一个字段都取不到 = 对方库里没这个 ASIN（返回 {"entities": []} 这种）。
+            # 以前这里给一张全空的卡、不说原因
+            return self._empty_pulse(asin, marketplace, f"「{self.name}」的库里查不到这个 ASIN")
         return {
             "asin": asin, "marketplace": marketplace, "data_source": self.id, "error": None,
             "title": mapped.get("title"), "brand": mapped.get("brand"), "image": mapped.get("image"),
@@ -356,8 +388,10 @@ class CustomProvider:
                 payload = await self._call(spec, template_vars(keyword=keyword, query=keyword,
                                                                marketplace=marketplace))
                 row = self._record(payload, spec)
+                mapped = map_fields(row, spec.get("fields") or {}) if row else {}
+                if row and not any(v not in (None, "") for v in mapped.values()):
+                    row = {}            # 调通了但一个字段都没取到：按「没这个词的数据」报出来
                 if row:
-                    mapped = map_fields(row, spec.get("fields") or {})
                     searches = mapped.get("monthly_search_volume")
                     cpc = mapped.get("recommended_cpc_bid")
                     detail = {
@@ -480,6 +514,18 @@ class CustomProvider:
         except Exception as exc:              # noqa: BLE001
             return {**base, "error": str(exc)}
         mapped = map_fields(self._record(payload, spec), spec.get("fields") or {})
+        mapped.update({k: v for k, v in self._totals(payload, spec).items() if mapped.get(k) is None})
+        variables = template_vars(query=query, keyword=query, marketplace=marketplace)
+        for extra in spec.get("also") or []:
+            wanted = [t for t in (extra.get("fields") or {}) if mapped.get(t) is None]
+            if not wanted or not extra.get("tool"):
+                continue
+            try:
+                more = map_fields(self._record(await self._call(extra, variables), extra), extra.get("fields") or {})
+            except Exception:                 # noqa: BLE001 — 补充的那一项拿不到不影响已有的指标
+                logger.info("大盘指标补充调用 %s 失败", extra.get("tool"), exc_info=True)
+                continue
+            mapped.update({t: more.get(t) for t in wanted if more.get(t) is not None})
         node_path = str(mapped.get("node_id_path") or "")
         values = (mapped.get("search_volume"), mapped.get("total_sales"), mapped.get("avg_price"))
         return {
@@ -493,6 +539,20 @@ class CustomProvider:
             "error": None if any(v is not None for v in values)
             else f"「{self.name}」无可用大盘数据",
         }
+
+    def _totals(self, payload: Any, spec: Dict[str, Any]) -> Dict[str, Any]:
+        """spec.totals：把各行某个字段加起来（对方汇总里没有的总数）。一行都没有该字段就不给。"""
+        rule = spec.get("totals") or {}
+        if not isinstance(rule, dict) or not rule.get("rows"):
+            return {}
+        rows = self._at(payload, str(rule["rows"]))
+        rows = [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+        out: Dict[str, Any] = {}
+        for target, path in (rule.get("sum") or {}).items():
+            vals = [v for v in (_num(resolve_path(r, str(path))) for r in rows) if v is not None]
+            if vals:
+                out[target] = round(sum(vals), 1)
+        return out
 
     async def _series(self, capability: str,
                       variables: Dict[str, Any]) -> Tuple[List[Tuple[str, float]], Optional[str]]:
@@ -524,6 +584,13 @@ class CustomProvider:
     ) -> Tuple[List[Tuple[str, float]], Optional[str]]:
         return await self._series("home_product_trend_series",
                                   template_vars(asin=asin, marketplace=marketplace))
+
+    async def home_market_sales_series(
+        self, keyword: str, marketplace: str,
+    ) -> Tuple[List[Tuple[str, float]], Optional[str]]:
+        """类目 / 市场总销量的历史（看板「类目总销量」导入历史用）。"""
+        return await self._series("home_market_sales_series",
+                                  template_vars(keyword=keyword, query=keyword, marketplace=marketplace))
 
 
 def provider_for(source_id: str) -> Optional[CustomProvider]:

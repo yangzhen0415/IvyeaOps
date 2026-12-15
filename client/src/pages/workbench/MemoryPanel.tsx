@@ -1,3 +1,4 @@
+import Icon from "../../components/Icon";
 /**
  * 记忆管理面板。
  *
@@ -28,7 +29,7 @@ import {
   ivyeaMemoryWrite,
   type MemoryEntry,
   type MemoryStats,
-} from "../../api/ivyeaAgent";
+} from "../../api/ivyeaMemory";
 import { errText } from "../../lib/errText";
 import "../../styles/memory-panel.css";
 
@@ -60,7 +61,7 @@ function SourceTag({ entry }: { entry: MemoryEntry }) {
       }}
       title={entry.evidence || ""}
     >
-      {inferred ? "⚠ " : ""}
+      {inferred ? <Icon name="alert" size={13} className="rf-ic-inline" /> : null}
       {SOURCE_LABEL[entry.source || "user"] || entry.source}
       {typeof entry.confidence === "number" ? ` ${Math.round(entry.confidence * 100)}%` : ""}
     </span>

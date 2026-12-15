@@ -25,9 +25,28 @@ import "./styles/polish.css";
 import "./styles/overhaul.css";
 import "./styles/ds.css";
 import "./styles/ds-craft.css";
+import "./styles/selection.css";
+import "./styles/insight.css";
+// v4 常春藤精装层：只管 ivy-light，必须最后加载。见 refine.css 顶部说明与 ADR-0053。
+import "./styles/refine.css";
+// 朱墨（独立的一家，不借常春藤精装层）：调色板 + 全站外观，只认 [data-family="zhumo"]。见 zhumo-tokens.css 顶部。
+import "./styles/zhumo-tokens.css";
+import "./styles/zhumo-skin.css";
+import "./styles/browser-tabs.css";
+// Logo 跟主题配色（components/BrandLogo）
+import "./styles/brand-logo.css";
 import "./styles/white-theme.css";
 import { applyAppearance } from "./lib/appearance";
+import "./widgets";
 import { DEFAULT_THEME, THEME_KEY, applyThemeAttrs, isThemeId, migrateTheme } from "./lib/themes";
+
+// 系统标记：Windows 上字体要换系统字体才清楚（refine.css 的 html[data-os="win"]）。
+// 必须在第一次渲染前写上，否则会先用 Inter 画一帧再跳字体。
+{
+  const ua = navigator.userAgent;
+  const os = /Windows/i.test(ua) ? "win" : /Android/i.test(ua) ? "android" : /iPhone|iPad|iPod/i.test(ua) ? "ios" : /Mac OS X/i.test(ua) ? "mac" : "other";
+  document.documentElement.setAttribute("data-os", os);
+}
 
 // 挂载前先把主题打上，避免先画错一帧再翻过来。
 //
@@ -45,8 +64,8 @@ const saved = localStorage.getItem(THEME_KEY);
 applyThemeAttrs(isThemeId(saved) ? saved : DEFAULT_THEME);
 if (migrated) {
   // 提示交给 React 那边渲染（此刻还没挂载）。用全局标记而不是事件：
-  // 事件在监听器注册之前发出去就丢了。
-  (window as unknown as { __ivyeaThemeMigrated?: boolean }).__ivyeaThemeMigrated = true;
+  // 事件在监听器注册之前发出去就丢了。值是换走的那套主题 id（提示里「换回某某」用）。
+  (window as unknown as { __ivyeaThemeMigrated?: string }).__ivyeaThemeMigrated = migrated;
 }
 
 // Apply persisted appearance (user font override + global zoom) before mount,

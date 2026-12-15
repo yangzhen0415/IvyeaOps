@@ -13,7 +13,8 @@
  */
 import Icon from "../../components/Icon";
 import { Button, Card, EmptyState, MetaItem, Notice, PageHeader, Pill, Segmented, Skeleton } from "../../components/ds";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazyRetry } from "../../lib/lazyRetry";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { useAuth } from "../../App";
 import { ToastProvider, useToast } from "../../components/toast";
@@ -24,6 +25,9 @@ import {
   consolePresetSave,
   consoleWorkspaces,
   notifyConsolePresetsChanged,
+  type ConsolePreset,
+} from "../../api/consoleSessions";
+import {
   ivyeaMcpDelete,
   ivyeaMcpServers,
   ivyeaMcpUpsert,
@@ -32,28 +36,27 @@ import {
   providerKeyReady,
   providerModelId,
   type AgentMcpServer,
-  type ConsolePreset,
   type IvyeaSkillInfo,
-} from "../../api/ivyeaAgent";
+} from "../../api/ivyeaAgentAdmin";
 import { agentSyncRun, agentSyncStatus, type AgentSyncStatus } from "../../api/skill";
 import { getSettings, patchSettings } from "../../api/settings";
 import { marketBrowse, marketStatus, type MarketItem } from "../../api/client";
 import { errText } from "../../lib/errText";
 import { APPROVAL_MODES, approvalLabel, type ApprovalWire } from "../../lib/approvalModes";
 import CommunityMarket from "./CommunityMarket";
-import { openSettings } from "../../components/SettingsDialog";
+import { openSettings } from "../../lib/settingsNav";
 
 // Skill 中心那三块并进来了。**懒加载**：它们加起来 1500+ 行（还带代码编辑器和文件树），
 // 直接 import 会把能力市场的首屏包一起拖大，而多数人打开这一页是去看社区市场的。
-const SkillTools = lazy(() => import("./SkillTools"));
-const IdeaSkill = lazy(() => import("./IdeaSkill"));
-const SkillBrowse = lazy(() => import("../skill/SkillBrowse"));
-const ImportGitHubDialog = lazy(() => import("../skill/ImportGitHubDialog"));
-const NewSkillDialog = lazy(() => import("../skill/NewSkillDialog"));
+const SkillTools = lazyRetry(() => import("./SkillTools"));
+const IdeaSkill = lazyRetry(() => import("./IdeaSkill"));
+const SkillBrowse = lazyRetry(() => import("../skill/SkillBrowse"));
+const ImportGitHubDialog = lazyRetry(() => import("../skill/ImportGitHubDialog"));
+const NewSkillDialog = lazyRetry(() => import("../skill/NewSkillDialog"));
 // 原 Skill Studio（/skill）的回收站与保留策略。那个独立页面已下线 —— 同一批技能
 // 在能力市场和 Skill Studio 各列一遍，还各带一个「社区市场」。
-const TrashList = lazy(() => import("../skill/TrashList"));
-const SkillStudioSettings = lazy(() => import("../skill/SettingsPage"));
+const TrashList = lazyRetry(() => import("../skill/TrashList"));
+const SkillStudioSettings = lazyRetry(() => import("../skill/SettingsPage"));
 
 type Tab = "community" | "skills" | "mcp" | "agents" | "auth";
 

@@ -66,7 +66,8 @@ def test_old_values_stay_on_disk_for_rollback_but_are_invisible(_tmp):
     assert raw["apimart_key"].startswith("enc:") and raw["text_ai_providers"] == "deepseek"
     assert not set(hs.RETIRED) & set(hs.visible()) and "models_migrated" not in hs.visible()
     hs.save({"assistant_api_key": "新写的"})
-    assert hs.legacy()["assistant_api_key"] == "as"             # 下线的键不收写入
+    # Mark keeps the per-account text slot writable through My Connections.
+    assert hs.legacy()["assistant_api_key"] == "新写的"
 
 
 def test_env_only_account_still_works(_tmp, monkeypatch):
@@ -97,12 +98,14 @@ def test_text_has_one_outlet_and_failure_says_where_to_go(monkeypatch):
     import asyncio
 
     from app.services import ai_synthesis_service as ai
+    from app.services.agent_backends import registry
 
     async def dead(*a, **k):
         raise RuntimeError("HTTP 402 余额不足")
         yield ""
-    monkeypatch.setattr(ai, "_stream_ivyea_agent", dead)
-    assert ai._text_provider_chain() == ["ivyea-agent"]
+    monkeypatch.setattr(registry, "current_id", lambda: "ivyea")
+    monkeypatch.setattr(registry.get("ivyea"), "generate", dead)
+    assert ai._text_provider_chain() == ["ivyea"]
     with pytest.raises(RuntimeError, match="余额不足.*系统配置"):
         asyncio.new_event_loop().run_until_complete(ai.generate_text("x"))
 
@@ -118,9 +121,17 @@ def test_old_reviewer_names_mean_the_main_brain(monkeypatch, old):
     async def gen(p, prompt):
         seen.append(p)
         return '{"approve": true, "risk_score": 0.1, "reasons": "ok"}'
-    monkeypatch.setattr(op._ai, "generate_text_provider", gen)
+    from app.services import ai_synthesis_service
+    from app.services.agent_backends import registry
+    monkeypatch.setattr(ai_synthesis_service, "generate_text_provider", gen)
+    monkeypatch.setattr(registry, "current_id", lambda: "ivyea")
     r = asyncio.new_event_loop().run_until_complete(op._one_review("风控", "看看", {}, old))
-    assert seen == ["ivyea-agent"] and r["approve"] is True
+    assert seen == ["ivyea"] and r["approve"] is True
+    # 换了全局智能体，老配置（= 主脑）跟着走
+    seen.clear()
+    monkeypatch.setattr(registry, "current_id", lambda: "claude")
+    asyncio.new_event_loop().run_until_complete(op._one_review("风控", "看看", {}, old))
+    assert seen == ["claude"]
 
 
 def test_missing_reviewer_fails_closed_instead_of_being_replaced(monkeypatch):
@@ -130,6 +141,7 @@ def test_missing_reviewer_fails_closed_instead_of_being_replaced(monkeypatch):
 
     async def gen(p, prompt):
         raise RuntimeError("连不上")
-    monkeypatch.setattr(op._ai, "generate_text_provider", gen)
+    from app.services import ai_synthesis_service
+    monkeypatch.setattr(ai_synthesis_service, "generate_text_provider", gen)
     r = asyncio.new_event_loop().run_until_complete(op._one_review("风控", "看看", {}, "ivyea-agent"))
     assert r["approve"] is False and r["provider"] == "none"

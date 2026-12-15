@@ -33,7 +33,7 @@ import { useEffect, useMemo, useState } from "react";
 import Icon from "../Icon";
 import { MarkdownReport } from "../../lib/reportFormat";
 import { errText } from "../../lib/errText";
-import { consoleFileRawUrl, consoleFileText, type ConsoleFile } from "../../api/ivyeaAgent";
+import { consoleFileRawUrl, consoleFileText, type ConsoleFile } from "../../api/consoleSessions";
 
 /** 预览里的 HTML 一律断网：只允许内联样式与 data: 图片。 */
 const PREVIEW_CSP =
@@ -189,7 +189,7 @@ export default function FilePreview({ file, onClose }: { file: ConsoleFile; onCl
           >
             下载
           </a>
-          <button type="button" className="cc-rail-close" onClick={onClose} title="关闭">✕</button>
+          <button type="button" className="cc-rail-close" onClick={onClose} title="关闭" aria-label="关闭"><Icon name="x" size={15} /></button>
         </div>
         <div className="cfp-meta" title={file.path}>
           <code>{file.path}</code>

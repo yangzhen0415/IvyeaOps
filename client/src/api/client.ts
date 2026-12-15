@@ -219,7 +219,7 @@ export type AuditFull = AuditJobMeta & {
   structured?: AuditStructured | null;
 };
 
-export type RunnerName = "auto" | "ivyea-agent" | "hermes" | "codex" | "claude";
+export type RunnerName = "auto" | "ivyea-agent" | "hermes" | "codex" | "claude" | "antigravity";
 
 export type RunnerStatus = {
   name: RunnerName;
@@ -239,18 +239,28 @@ export async function auditRunners() {
   return data.runners;
 }
 
+/** 审计「数据源」选项：id "" = 全部已接的；没配好的 ready=false、note 写缺什么。 */
+export type AuditSourceOption = { id: string; label: string; ready: boolean; note: string };
+
+export async function auditSources() {
+  const { data } = await api.get<{ sources: AuditSourceOption[] }>("/amazon/audit/sources");
+  return data.sources;
+}
+
 export async function auditStart(
   asin: string,
   marketplace = "US",
   mode = "full",
   runner: RunnerName = "auto",
+  /** 取证优先用哪家数据源；"" = 全部已接的 */
+  source = "",
 ) {
   const { data } = await api.post<{
     job_id: string;
     status: string;
     created_at: string;
     runner_used?: string | null;
-  }>("/amazon/audit/start", { asin, marketplace, mode, runner });
+  }>("/amazon/audit/start", { asin, marketplace, mode, runner, source });
   return data;
 }
 
@@ -273,6 +283,12 @@ export function auditDownloadUrl(jobId: string, fmt: "md" | "json" | "xlsx" | "h
 
 export async function auditClearFailed() {
   const { data } = await api.post<{ removed: number }>("/amazon/audit/clear-failed");
+  return data;
+}
+
+/** 停止还在跑的审计（已经调用过的数据源点数不退） */
+export async function auditCancel(jobId: string) {
+  const { data } = await api.post<{ cancelling: boolean }>(`/amazon/audit/${jobId}/cancel`);
   return data;
 }
 
@@ -544,6 +560,22 @@ export async function adAuditStart(payload: {
   return data;
 }
 
+/** 一条审计证据依据的原始数据行（溯源）。 */
+export type EvidenceTrace = {
+  ok: boolean;
+  reason?: string;
+  file?: string;
+  columns?: string[];
+  rows?: (string | number)[][];
+  total?: number;
+  truncated?: boolean;
+};
+
+export async function getAdAuditEvidence(jobId: string, target: string): Promise<EvidenceTrace> {
+  const { data } = await api.get<EvidenceTrace>(`/ad-audit/${jobId}/evidence`, { params: { target } });
+  return data;
+}
+
 export async function adAuditGet(jobId: string) {
   const { data } = await api.get<AdAuditFull>(`/ad-audit/${jobId}`);
   return data;
@@ -568,6 +600,11 @@ export function adAuditDownloadUrl(
 
 export async function adAuditClearFailed() {
   const { data } = await api.post<{ removed: number }>("/ad-audit/clear-failed");
+  return data;
+}
+
+export async function adAuditCancel(jobId: string) {
+  const { data } = await api.post<{ cancelling: boolean }>(`/ad-audit/${jobId}/cancel`);
   return data;
 }
 
@@ -905,6 +942,10 @@ export async function brainUploads(limit = 50) {
 
 export type BrainChatStatus = {
   configured: boolean;
+  /** 由知识库的家答（它自带知识库，在线或离线通道）；false = 回退到全局智能体纯文本 */
+  home?: boolean;
+  /** 给人看的引擎名（「IvyeaAgent 内置知识库」「全局智能体 Codex」） */
+  label?: string;
   provider: string;
   base_url: string;
   model: string;

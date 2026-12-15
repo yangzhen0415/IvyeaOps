@@ -11,8 +11,8 @@ import secrets
 from pathlib import Path
 from typing import Any, Dict
 
-from fastapi import HTTPException
 
+from app.core.errors import ServiceError
 from app.core import hub_settings as _hs
 from app.core.config import settings
 
@@ -22,8 +22,8 @@ _SYNC = re.compile(r"^sync-[0-9a-f]{24}$")
 def cfg() -> Dict[str, str]:
     c = _hs.load()
     return {"model": str(c.get("image_model") or "").strip() or "gpt-image-2",
-            "api_key": str(c.get("image_api_key") or "").strip(),
-            "base_url": str(c.get("image_base_url") or "").strip().rstrip("/")}
+            "api_key": str(c.get("image_api_key") or c.get("apimart_key") or "").strip(),
+            "base_url": str(c.get("image_base_url") or c.get("apimart_base") or "https://api.apimart.ai/v1").strip().rstrip("/")}
 
 
 def ready() -> bool:
@@ -34,7 +34,7 @@ def ready() -> bool:
 def require() -> Dict[str, str]:
     c = cfg()
     if not c["base_url"] or not c["api_key"]:
-        raise HTTPException(400, "还没配生图模型：到 系统配置 → 生图模型 填接口地址和密钥")
+        raise ServiceError(400, "还没配生图模型：到 系统配置 → 生图模型 填接口地址和密钥")
     return c
 
 
@@ -43,7 +43,8 @@ def headers(c: Dict[str, str]) -> Dict[str, str]:
 
 
 def _dir() -> Path:
-    p = settings.data_dir / "image_sync"
+    from app.core.security import user_data_dir
+    p = user_data_dir() / "image_sync"
     p.mkdir(parents=True, exist_ok=True)
     return p
 
@@ -83,4 +84,4 @@ def sync_result(task_id: str) -> tuple[bytes, str] | None:
         return b.read_bytes(), ""
     if u.exists():
         return b"", u.read_text("utf-8")
-    raise HTTPException(404, "这次生成的图片已经清理了，重新生成一次")
+    raise ServiceError(404, "这次生成的图片已经清理了，重新生成一次")

@@ -1,4 +1,5 @@
 import { api } from "./client";
+import { announceAgentChanged, touchesAgentModel } from "../lib/agentEvents";
 
 export interface HubSettings {
   // 模型只有三槽：主脑 ivyea_agent_*、看图 vision_*、生图 image_*
@@ -19,6 +20,8 @@ export interface HubSettings {
   image_base_url: string;
   // Market data
   sorftime_key: string;
+  /** 数据源金丝雀：每周真调一遍 Sorftime 检查返回格式（约 30 点/次），默认关。 */
+  source_canary_enabled: boolean;
   // GBrain
   brain_root: string;
   // Feishu alerts
@@ -85,6 +88,68 @@ export interface HubSettings {
   deepseek_api_key?: string;
   openai_api_key?: string;
   dashboard_url?: string;
+  // 以下几组由各自的面板读写（领星配置页 / 设置里的领星、邮箱面板），主设置页启动前的占位对象里没有，
+  // 所以是可选的；服务端 GET /settings 总会带上全部键。含义见 server/app/core/hub_settings.py 的注释。
+  // 领星（lingxing_*）
+  lingxing_openapi_host?: string;
+  lingxing_openapi_appid?: string;
+  lingxing_openapi_secret?: string;
+  lingxing_accounts?: string;
+  lingxing_accounts_retired?: string;
+  lingxing_primary_name?: string;
+  lingxing_openapi_min_interval_ms?: number;
+  lingxing_mcp_key?: string;
+  lingxing_mcp_url?: string;
+  lingxing_enabled?: boolean;
+  lingxing_operate_enabled?: boolean;
+  lingxing_operate_expires_at?: string;
+  lingxing_operate_ttl_minutes?: number;
+  lingxing_operate_require_human?: boolean;
+  lingxing_circuit_reason?: string;
+  lingxing_review_providers?: string;
+  lingxing_analysis_provider?: string;
+  lingxing_custom_models?: string;
+  lingxing_rules_doc?: string;
+  lingxing_scope_stores?: string;
+  lingxing_scope_asins?: string;
+  lingxing_max_ops_per_run?: number;
+  lingxing_max_change_pct?: number;
+  lingxing_auto_enabled?: boolean;
+  lingxing_auto_weekday?: number;
+  lingxing_auto_hour?: number;
+  lingxing_auto_minute?: number;
+  lingxing_auto_report_days?: number;
+  lingxing_auto_stores?: string;
+  lingxing_auto_max_campaigns?: number;
+  lingxing_target_acos_factor?: number;
+  lingxing_margin_override?: number;
+  lingxing_target_acos_override?: number;
+  lingxing_opt_window_days?: number;
+  lingxing_opt_exclude_recent_days?: number;
+  lingxing_neg_min_clicks?: number;
+  lingxing_bid_min_clicks?: number;
+  lingxing_scale_min_orders?: number;
+  lingxing_harvest_min_orders?: number;
+  lingxing_bid_step_pct?: number;
+  lingxing_cooldown_days?: number;
+  lingxing_bid_floor?: number;
+  lingxing_bid_ceiling?: number;
+  lingxing_fast_lane_enabled?: boolean;
+  lingxing_fast_lane_max_pct?: number;
+  // 买家来信邮箱（mail_*）
+  mail_address?: string;
+  mail_password?: string;
+  mail_imap_host?: string;
+  mail_imap_port?: number;
+  mail_smtp_host?: string;
+  mail_smtp_port?: number;
+  mail_enabled?: boolean;
+  mail_poll_minutes?: number;
+  mail_auto_draft?: boolean;
+  // 经营看板后台同步（cockpit_sync_*）
+  cockpit_sync_enabled?: boolean;
+  cockpit_sync_minutes?: number;
+  cockpit_sync_days?: number;
 }
 
 export interface SettingsResp {
@@ -134,6 +199,7 @@ export async function getSettings(): Promise<SettingsResp> {
 
 export async function patchSettings(updates: Partial<HubSettings>): Promise<SettingsResp> {
   const { data } = await api.patch<SettingsResp>("/settings", { settings: updates });
+  if (touchesAgentModel(Object.keys(updates))) announceAgentChanged();
   return data;
 }
 
@@ -360,5 +426,30 @@ export async function amazonAction(action: string): Promise<AmazonVerifyResp> {
   // verify 会真的换 token + 打库存接口 + 列广告档案，比本地读配置慢得多
   const { data } = await api.post<AmazonVerifyResp>("/settings/amazon/action", { action },
     { timeout: 120000 });
+  return data;
+}
+
+/** 服务端版本号（GET /api/health，免登录）；拿不到返回空串。 */
+export async function getServerVersion(timeout?: number): Promise<string> {
+  const { data } = await api.get<{ version?: string }>("/health", timeout ? { timeout } : undefined);
+  return data?.version ? String(data.version) : "";
+}
+
+// ── 网页搜索（Agent 的 web_search 用哪一家）────────────────────────────────
+
+export type SearchChoice = { id: string; label: string };
+export type SearchStatus = {
+  ok: boolean; provider?: string; label?: string; configured?: boolean; detail?: string;
+  need_provider?: boolean; choices?: SearchChoice[];
+};
+
+export async function getSearchStatus(): Promise<SearchStatus> {
+  const { data } = await api.get<SearchStatus>("/settings/search");
+  return data;
+}
+
+/** 保存并真打一次（所以要等）。 */
+export async function configureSearch(body: Record<string, unknown>): Promise<SearchStatus> {
+  const { data } = await api.post<SearchStatus>("/settings/search", body, { timeout: 60000 });
   return data;
 }
