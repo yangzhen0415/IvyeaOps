@@ -77,6 +77,3 @@ ReactDOM.createRoot(document.getElementById("root")!).render(
     <App />
   </React.StrictMode>,
 );
-
-// Preserve the deployment's Apple preset.
-document.documentElement.setAttribute("data-theme", "apple");

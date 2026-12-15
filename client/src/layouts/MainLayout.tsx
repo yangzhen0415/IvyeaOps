@@ -23,8 +23,8 @@ import { getServerVersion } from "../api/settings";
 import { getUpdateInfo } from "../api/setup";
 import { FabAccessoryHost } from "../lib/fabAccessories";
 import { TopbarSlotHost } from "../lib/uiSlots";
-import ModernWorkbenchEffects from "../components/ui-modern/ModernWorkbenchEffects";
 import { TOURS, hasTour } from "../lib/tours";
+import { DEFAULT_THEME, THEME_KEY, THEMES, applyThemeAttrs, getTheme, isThemeId } from "../lib/themes";
 
 // Boards with long-running tasks (research / generation / audit). These are kept
 // mounted after first visit and merely hidden when inactive — so an in-progress
@@ -164,11 +164,18 @@ export default function MainLayout() {
       try {
         const { listPinnedTools } = await import("../api/skillTools");
         const items = await listPinnedTools();
-        if (alive) setPinnedTools(items.map((t) => ({
-          name: t.name,
-          icon: t.icon || "⊞",
-          label: t.description_zh?.slice(0, 8) || t.name.split("/").pop() || t.name,
-        })));
+        if (alive) {
+          setPinnedTools(items.map((t) => {
+            const rawName = String(t.name || "").trim();
+            const leafName = rawName.split("/").pop()?.trim() || "";
+            const description = t.description_zh?.trim().slice(0, 8) || "";
+            return {
+              name: t.name,
+              icon: t.icon || "⊞",
+              label: description || leafName || rawName || "工具",
+            };
+          }));
+        }
       } catch { /* ignore — sidebar still works without pinned tools */ }
     };
     load();
@@ -180,77 +187,17 @@ export default function MainLayout() {
   const [appVersion, setAppVersion] = useState("dev");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updating, setUpdating] = useState(false);
-  const THEMES = [
-    "apple",
-    "dark", "deep-space", "smoke-gold", "catppuccin", "hermes", "light",
-    "klein", "mars", "hermes-orange", "burgundy", "mummy",
-    "prussian", "tiffany", "titian", "schonbrunn", "bordeaux",
-  ] as const;
-  type Theme = typeof THEMES[number];
-  const THEME_LABELS: Record<Theme, string> = {
-    "apple":        "◉ 苹果",
-    "dark":         "🌲 暗夜",
-    "deep-space":   "🌌 星渊",
-    "smoke-gold":   "✦ 烟金",
-    "catppuccin":   "🔮 紫幕",
-    "hermes":       "◆ 幽林",
-    "light":        "☀ 白色",
-    "klein":        "◈ 克莱蓝",
-    "mars":         "⬡ 马尔绿",
-    "hermes-orange":"◉ 爱马橙",
-    "burgundy":     "⊕ 勃艮红",
-    "mummy":        "△ 木乃棕",
-    "prussian":     "▣ 普鲁蓝",
-    "tiffany":      "◇ 蒂芙蓝",
-    "titian":       "✦ 提香红",
-    "schonbrunn":   "⊙ 申布黄",
-    "bordeaux":     "⊗ 波尔红",
-  };
-  const THEME_ICONS: Record<Theme, string> = {
-    "apple": "◉",
-    "dark": "🌲", "deep-space": "🌌", "smoke-gold": "✦",
-    "catppuccin": "🔮", "hermes": "◆", "light": "☀",
-    "klein": "◈", "mars": "⬡", "hermes-orange": "◉",
-    "burgundy": "⊕", "mummy": "△", "prussian": "▣",
-    "tiffany": "◇", "titian": "✦", "schonbrunn": "⊙", "bordeaux": "⊗",
-  };
-  const THEME_NAMES: Record<Theme, string> = {
-    "apple": "苹果",
-    "dark": "暗夜", "deep-space": "星渊", "smoke-gold": "烟金",
-    "catppuccin": "紫幕", "hermes": "幽林", "light": "白色",
-    "klein": "克莱蓝", "mars": "马尔绿", "hermes-orange": "爱马橙",
-    "burgundy": "勃艮红", "mummy": "木乃棕", "prussian": "普鲁蓝",
-    "tiffany": "蒂芙蓝", "titian": "提香红", "schonbrunn": "申布黄", "bordeaux": "波尔红",
-  };
-  const THEME_ACCENTS: Record<Theme, string> = {
-    "apple":        "#007aff",
-    "dark":         "#4ade80",
-    "deep-space":   "#60a5fa",
-    "smoke-gold":   "#fbbf24",
-    "catppuccin":   "#a78bfa",
-    "hermes":       "#34d399",
-    "light":        "#16a34a",
-    "klein":        "#4d7fff",
-    "mars":         "#8aad3c",
-    "hermes-orange":"#f46020",
-    "burgundy":     "#c03060",
-    "mummy":        "#c87838",
-    "prussian":     "#2d8ab5",
-    "tiffany":      "#50c0b8",
-    "titian":       "#c86030",
-    "schonbrunn":   "#e8b01a",
-    "bordeaux":     "#b03280",
-  };
-  const [theme, setTheme] = useState<Theme>(() => {
+  const [theme, setTheme] = useState<string>(() => {
     try {
-      const saved = localStorage.getItem("ivyea-ops.theme") as Theme | null;
-      return THEMES.includes(saved as any) ? saved! : "apple";
-    } catch { return "apple"; }
+      const saved = localStorage.getItem(THEME_KEY);
+      return isThemeId(saved) ? saved : DEFAULT_THEME;
+    } catch { return DEFAULT_THEME; }
   });
   const [themePicker, setThemePicker] = useState(false);
+  const currentTheme = getTheme(theme);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
+    applyThemeAttrs(theme);
   }, [theme]);
   const themePickerRef = useRef<HTMLDivElement>(null);
 
@@ -378,12 +325,13 @@ export default function MainLayout() {
     return () => clearInterval(t);
   }, []);
 
-  const selectTheme = (t: Theme) => {
-    setTheme(t);
-    document.documentElement.setAttribute("data-theme", t);
-    localStorage.setItem("ivyea-ops.theme", t);
+  const selectTheme = (id: string) => {
+    if (!isThemeId(id)) return;
+    setTheme(id);
+    applyThemeAttrs(id);
+    try { localStorage.setItem(THEME_KEY, id); } catch { /* ignore private-mode storage errors */ }
     setThemePicker(false);
-    window.dispatchEvent(new CustomEvent("ivyea-ops:theme-changed", { detail: t }));
+    window.dispatchEvent(new CustomEvent("ivyea-ops:theme-changed", { detail: id }));
   };
 
   const toggleSidebar = () => {
@@ -409,7 +357,6 @@ export default function MainLayout() {
 
   return (
     <div className="app">
-      {theme !== "light" && theme !== "apple" && <ModernWorkbenchEffects />}
       {/* SIDEBAR */}
       {isMobile && mobileMenu && <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,.5)", zIndex: 998 }} onClick={() => setMobileMenu(false)} />}
       <aside className={"sb" + (collapsed && !mobileMenu ? " collapsed" : "")} style={isMobile ? { position: "fixed", zIndex: 999, height: "100%", width: 196, minWidth: 196, overflow: "auto", left: 0, transform: mobileMenu ? "translateX(0)" : "translateX(-200px)", transition: "transform .22s cubic-bezier(.4,0,.2,1)", willChange: "transform" } : undefined}>
@@ -541,19 +488,19 @@ export default function MainLayout() {
                 style={{ minWidth: 72 }}
                 title="切换主题"
               >
-                {THEME_LABELS[theme]}
+                {currentTheme.icon} {currentTheme.name}
               </button>
               {themePicker && (
                 <div className="theme-picker">
                   {THEMES.map((t) => (
                     <button
-                      key={t}
-                      className={"theme-picker-card" + (t === theme ? " active" : "")}
-                      onClick={() => selectTheme(t)}
+                      key={t.id}
+                      className={"theme-picker-card" + (t.id === theme ? " active" : "")}
+                      onClick={() => selectTheme(t.id)}
                     >
-                      <span className="theme-picker-dot" style={{ background: THEME_ACCENTS[t] }} />
-                      <span className="theme-picker-icon">{THEME_ICONS[t]}</span>
-                      <span className="theme-picker-name">{THEME_NAMES[t]}</span>
+                      <span className="theme-picker-dot" style={{ background: t.accent }} />
+                      <span className="theme-picker-icon">{t.icon}</span>
+                      <span className="theme-picker-name">{t.name}</span>
                     </button>
                   ))}
                 </div>

@@ -1523,6 +1523,7 @@ a.dsx-prod-title:hover { color: var(--x-brand); text-decoration: underline; text
 .usx-email { font-weight: 500; }
 .usx-perm { max-width: 300px; font-size: 13px; color: var(--x-ink-3); }
 .usx-perm b { color: var(--x-ink); font-weight: 600; margin-right: 6px; }
+.usx-when { min-width: 108px; white-space: nowrap; }
 .usx-act { white-space: nowrap; }
 .usx-act .dsx-btn + .dsx-btn { margin-left: 4px; }
 .usx-del { color: var(--x-bad) !important; }

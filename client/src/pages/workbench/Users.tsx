@@ -123,7 +123,7 @@ export default function Users({ embedded = false }: { embedded?: boolean } = {})
         <section className="dsx-card usx-card">
           <div className="dsx-table-wrap">
           <table className="dsx-table cat-table-cards">
-            <thead><tr><th>邮箱</th><th>角色</th><th>状态</th><th>职位 / 已授权板块</th><th>注册时间</th><th>操作</th></tr></thead>
+            <thead><tr><th>邮箱</th><th>角色</th><th>状态</th><th>职位 / 已授权板块</th><th className="usx-when">注册时间</th><th>操作</th></tr></thead>
             <tbody>
               {users.map(u => (
                 /* data-label：手机端这张表会被 CSS 折成一张张卡片，列头整行消失，
@@ -146,7 +146,7 @@ export default function Users({ embedded = false }: { embedded?: boolean } = {})
                         : "（仅基础板块）"}
                     </span>
                   </td>
-                  <td data-label="注册时间" className="muted dsx-num">{fmt(u.created_at)}</td>
+                  <td data-label="注册时间" className="usx-when muted dsx-num">{fmt(u.created_at)}</td>
                   <td data-label="操作" className="usx-act">
                     {u.status !== "active" && <Button size="sm" kind="primary" onClick={() => setStatus(u, "active")}>{u.status === "pending" ? "通过" : "启用"}</Button>}
                     <Button size="sm" disabled={!catalog} onClick={() => openEdit(u)}>授权</Button>
