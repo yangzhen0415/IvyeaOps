@@ -73,8 +73,8 @@ def provider_config(kind: str, *, resolve: bool = True) -> tuple[str, str, str]:
     model = str(hs.get(prefix + "_model") or "").strip()
     base = str(hs.get(prefix + "_base_url") or "").strip()
     if kind == "image":
-        from app.routers.assistant import _image_cfg
-        configured = _image_cfg()
+        from app.services import image_model
+        configured = image_model.cfg()
         key = key or str(configured.get("api_key") or "").strip()
         model = model or str(configured.get("model") or "").strip()
         base = base or str(configured.get("base_url") or "").strip()

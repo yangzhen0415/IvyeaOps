@@ -11,7 +11,18 @@ installMobileViewportGuards()
 async function boot() {
   document.getElementById('root')!.textContent = '正在打开图片工作台…'
   const response = await fetch('/api/amazon-image-studio/bootstrap', {credentials:'same-origin', cache:'no-store'})
-  if (!response.ok) throw new Error('请先登录 Mark跨境说')
+  if (!response.ok) {
+    let detail = ''
+    try {
+      const payload = await response.json()
+      detail = typeof payload?.detail === 'string'
+        ? payload.detail
+        : typeof payload?.error?.message === 'string' ? payload.error.message : ''
+    } catch { /* response was not JSON */ }
+    if (response.status === 401) throw new Error('登录状态已失效，请刷新页面重新登录 Mark跨境说')
+    if (response.status === 403) throw new Error(detail || '当前账户无权访问图片工作台')
+    throw new Error(detail ? `图片工作台加载失败：${detail}` : `图片工作台加载失败（HTTP ${response.status}），请稍后重试`)
+  }
   const config = await response.json()
   if (!/^[a-f0-9]{32}$/.test(config.namespace)) throw new Error('账户空间校验失败')
   ;(window as unknown as {__MARK_STUDIO_CONFIG__:unknown}).__MARK_STUDIO_CONFIG__=config
@@ -58,7 +69,8 @@ async function boot() {
     if(checking)return;checking=true
     try{
       const r=await originalFetch('/api/amazon-image-studio/bootstrap',{credentials:'same-origin',cache:'no-store'})
-      if(!r.ok || (await r.json()).namespace!==config.namespace) location.reload()
+      if(r.status===401 || r.status===403) location.reload()
+      else if(r.ok && (await r.json()).namespace!==config.namespace) location.reload()
     }catch{/* The current page remains usable during a temporary network failure. */}
     finally{checking=false}
   }

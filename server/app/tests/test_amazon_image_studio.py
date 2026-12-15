@@ -17,6 +17,23 @@ def test_namespace_is_scoped_and_contains_no_settings():
     assert first["namespace"] != studio.bootstrap({"id": 102})["namespace"]
     assert "api_key" not in str(first)
 
+
+def test_bootstrap_handles_unconfigured_image_without_raising(monkeypatch):
+    monkeypatch.setattr(studio.hs, "get", lambda k: {
+        "assistant_api_key": "text-key",
+        "assistant_model": "text-model",
+        "assistant_base_url": "https://api.deepseek.com/v1",
+    }.get(k, ""))
+    from app.services import image_model
+    monkeypatch.setattr(image_model, "cfg", lambda: {
+        "api_key": "", "model": "gpt-image-2", "base_url": "https://api.apimart.ai/v1",
+    })
+    data = studio.bootstrap({"id": 101})
+    assert data["imageReady"] is False
+    assert data["textReady"] is True
+    assert data["namespace"] == studio.account_namespace({"id": 101})
+
+
 @pytest.mark.parametrize("base", ["http://api.openai.com/v1", "https://127.0.0.1/v1", "https://127.0.0.2/v1", "https://user:pass@api.openai.com/v1", "https://api.openai.com:8443/v1", "https://api.openai.com/v1?redirect=http://localhost"])
 def test_rejects_unsafe_provider(monkeypatch, base):
     monkeypatch.setattr(studio.hs, "get", lambda k: {"image_api_key": "private", "image_model": "model", "image_base_url": base}.get(k))
@@ -25,6 +42,10 @@ def test_rejects_unsafe_provider(monkeypatch, base):
 
 def test_missing_personal_credentials_fail_closed(monkeypatch):
     monkeypatch.setattr(studio.hs, "get", lambda k: "")
+    from app.services import image_model
+    monkeypatch.setattr(image_model, "cfg", lambda: {
+        "model": "gpt-image-2", "api_key": "", "base_url": "https://api.apimart.ai/v1",
+    })
     with pytest.raises(studio.HTTPException) as error:
         studio.provider_config("image")
     assert error.value.status_code == 409
