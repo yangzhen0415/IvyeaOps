@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Mark跨境说 浏览器助手",
+  "description": "把卖家精灵商品研究、Keepa 趋势和 1688 图搜结果回传到 Mark跨境说选品档案。",
+  "version": "0.1.0",
+  "permissions": ["activeTab", "scripting", "storage", "tabs"],
+  "host_permissions": [
+    "https://www.sellersprite.com/*",
+    "https://sellersprite.com/*",
+    "https://markkjs.dpdns.org/*",
+    "https://aibuy.1688.com/*"
+  ],
+  "action": { "default_title": "Mark跨境说 浏览器助手", "default_popup": "popup.html" },
+  "background": { "service_worker": "background.js", "type": "module" }
+}

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Mark跨境说 浏览器助手</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header><strong>Mark跨境说 浏览器助手</strong><span id="connection">未连接</span></header>
+    <label>网站地址<input id="baseUrl" value="https://markkjs.dpdns.org" /></label>
+    <label>配对令牌<input id="token" type="password" placeholder="在网站「选品档案」生成后粘贴" /></label>
+    <button id="save">保存并连接</button>
+    <p id="message" role="status"></p>
+    <section>
+      <p>打开卖家精灵商品研究页并完成筛选后，点击开始采集。采集只读取当前页面返回的数据，不读取 Cookie。</p>
+      <button id="collect" class="primary">开始采集</button>
+      <button id="stop">停止</button>
+    </section>
+    <pre id="progress"></pre>
+  </body>
+</html>

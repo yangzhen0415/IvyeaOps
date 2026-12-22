@@ -30,6 +30,9 @@ MODULE_CATALOG: List[Dict[str, object]] = [
     {"key": "image-translate", "label": "一键图片翻译", "sensitive": False},
     {"key": "tools",     "label": "分析工具",        "sensitive": False},
     {"key": "skill-hub", "label": "Skill 中心",      "sensitive": False},
+    {"key": "image-studio", "label": "亚马逊图片工作台", "sensitive": False},
+    {"key": "offsite-finder", "label": "站外反查", "sensitive": False},
+    {"key": "product-dossier", "label": "选品档案", "sensitive": False},
 ]
 
 GRANTABLE_KEYS = {m["key"] for m in MODULE_CATALOG}

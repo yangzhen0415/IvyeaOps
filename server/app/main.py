@@ -454,6 +454,11 @@ async def lifespan(app: FastAPI):
 
     _personal_task = None if skip_bg else asyncio.create_task(personal_ops.scheduler(), name="personal-ops")
     yield
+    try:
+        from app.routers.offsite_finder import close_offsite_providers
+        await close_offsite_providers()
+    except Exception as e:
+        logger.warning("offsite provider shutdown error: %s", e)
     # skip_bg 时这些任务压根没起，值是 None —— 统一按"有才取消/等待"处理，
     # 免得关停路径上冒 AttributeError（那会让每个测试的 teardown 都吐一堆噪音）。
     for _task in (_personal_task, _warm_task, _scheduler_task, _watchdog_task, _market_task, _cockpit_task,
@@ -800,7 +805,11 @@ app.include_router(insight_router.router, prefix="/api/insight", tags=["insight"
 app.include_router(home_router.router, prefix="/api/home", tags=["home"], dependencies=[Depends(require_module("dashboard"))])
 app.include_router(assistant_router.router, prefix="/api/assistant", tags=["assistant"])
 from app.routers import video_studio, video_tools, amazon_image_studio
-app.include_router(amazon_image_studio.router)
+app.include_router(amazon_image_studio.router, dependencies=[Depends(require_module("image-studio"))])
+from app.routers import offsite_finder as offsite_finder_router
+app.include_router(offsite_finder_router.router)
+from app.routers import browser_companion as browser_companion_router
+app.include_router(browser_companion_router.router)
 app.include_router(video_studio.router, prefix="/api/video-studio", tags=["video-studio"])
 app.include_router(video_tools.router, prefix="/api/video-tools", tags=["video-tools"])
 app.include_router(help_router.router, prefix="/api", tags=["help"])
