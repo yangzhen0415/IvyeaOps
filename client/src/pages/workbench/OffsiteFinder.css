@@ -1,0 +1,270 @@
+.offsite-page {
+  width: 100%;
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 28px 28px 56px;
+  color: var(--t);
+  display: grid;
+  gap: 20px;
+}
+
+.offsite-hero {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 4px 0;
+}
+
+.offsite-hero-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  color: var(--acc);
+  background: var(--bg2);
+  border: 1px solid var(--line);
+}
+
+.offsite-hero h1 {
+  margin: 0;
+  font-size: 25px;
+  font-weight: 700;
+  letter-spacing: -.4px;
+}
+
+.offsite-hero p {
+  margin: 6px 0 0;
+  color: var(--t2);
+  font-size: 14px;
+  line-height: 1.65;
+  max-width: 780px;
+}
+
+.offsite-panel,
+.offsite-card,
+.offsite-empty {
+  background: var(--bg1);
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 4%);
+  backdrop-filter: blur(14px);
+}
+
+.offsite-panel {
+  padding: 22px;
+  border-radius: 18px;
+  display: grid;
+  gap: 20px;
+}
+
+.offsite-section-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+
+.offsite-fields {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.offsite-field {
+  grid-column: span 2;
+  display: grid;
+  gap: 7px;
+  color: var(--t2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.offsite-field-wide { grid-column: span 3; }
+
+.offsite-channels { border: 0; padding: 0; margin: 0; }
+.offsite-channels legend {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0;
+  margin-bottom: 10px;
+  color: var(--t2);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.offsite-chip-row { display: flex; flex-wrap: wrap; gap: 9px; }
+.offsite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--t2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: border-color .15s ease, color .15s ease, background .15s ease;
+}
+.offsite-chip:has(input:checked) {
+  color: var(--t);
+  border-color: var(--acc);
+  background: var(--bg3);
+}
+.offsite-chip input { accent-color: var(--acc); width: 15px; height: 15px; }
+
+.offsite-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-top: 4px;
+}
+.offsite-depth {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  color: var(--t2);
+  font-size: 13px;
+}
+.offsite-depth select { width: 112px !important; padding: 8px 10px !important; }
+.offsite-action-buttons { display: flex; flex-wrap: wrap; gap: 9px; }
+
+.offsite-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--bg2);
+  color: var(--t);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, opacity .15s ease;
+}
+.offsite-btn:hover:not(:disabled) { border-color: var(--acc); }
+.offsite-btn:disabled { opacity: .45; cursor: not-allowed; }
+.offsite-btn-primary {
+  color: #fff;
+  background: var(--acc);
+  border-color: var(--acc);
+  font-weight: 650;
+  padding-inline: 22px;
+}
+.offsite-btn-primary:hover:not(:disabled) { filter: brightness(1.06); }
+.offsite-btn:focus-visible,
+.offsite-filter:focus-visible,
+.offsite-chip:focus-within {
+  outline: 3px solid color-mix(in srgb, var(--acc) 45%, transparent);
+  outline-offset: 2px;
+}
+
+.offsite-error {
+  margin: 0;
+  color: var(--danger, #b42318);
+  font-size: 13px;
+}
+
+.offsite-results { display: grid; gap: 14px; }
+.offsite-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 2px;
+}
+.offsite-summary strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 15px;
+}
+.offsite-summary span,
+.offsite-summary small { color: var(--t2); font-size: 13px; }
+.offsite-filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.offsite-filter {
+  padding: 7px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--t2);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background .15s ease, color .15s ease, border-color .15s ease;
+}
+.offsite-filter:hover { color: var(--t); border-color: var(--t3); }
+.offsite-filter.active {
+  color: #fff;
+  background: var(--acc);
+  border-color: var(--acc);
+}
+
+.offsite-list { display: grid; gap: 10px; }
+.offsite-card {
+  padding: 16px 18px;
+  border-radius: 14px;
+  display: grid;
+  gap: 7px;
+}
+.offsite-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 14px;
+}
+.offsite-card-head a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--t);
+  font-weight: 600;
+  text-decoration: none;
+}
+.offsite-card-head a:hover { color: var(--acc); }
+.offsite-card-head span { color: var(--t2); font-size: 12px; white-space: nowrap; }
+.offsite-card p {
+  margin: 0;
+  color: var(--t2);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.offsite-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--t2);
+  font-size: 12px;
+}
+.offsite-tags span {
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--bg2);
+}
+.offsite-empty { border-radius: 14px; }
+
+@media (max-width: 1100px) {
+  .offsite-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .offsite-field, .offsite-field-wide { grid-column: span 1; }
+}
+
+@media (max-width: 760px) {
+  .offsite-page { padding: 20px 14px 48px; }
+  .offsite-panel { padding: 16px; }
+  .offsite-actions { align-items: stretch; flex-direction: column; }
+  .offsite-action-buttons { width: 100%; }
+  .offsite-btn { flex: 1 1 auto; }
+  .offsite-card-head { flex-direction: column; gap: 4px; }
+  .offsite-card-head span { white-space: normal; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .offsite-page * { transition: none !important; }
+}
