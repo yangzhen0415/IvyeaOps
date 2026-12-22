@@ -51,8 +51,6 @@ import { openSettings } from "../../lib/settingsNav";
 const SkillTools = lazyRetry(() => import("./SkillTools"));
 const IdeaSkill = lazyRetry(() => import("./IdeaSkill"));
 const SkillBrowse = lazyRetry(() => import("../skill/SkillBrowse"));
-const ImportGitHubDialog = lazyRetry(() => import("../skill/ImportGitHubDialog"));
-const NewSkillDialog = lazyRetry(() => import("../skill/NewSkillDialog"));
 // 原 Skill Studio（/skill）的回收站与保留策略。那个独立页面已下线 —— 同一批技能
 // 在能力市场和 Skill Studio 各列一遍，还各带一个「社区市场」。
 const TrashList = lazyRetry(() => import("../skill/TrashList"));
@@ -163,8 +161,6 @@ function SkillsTab({ canRunSkillHub }: { canRunSkillHub: boolean }) {
   const [agentSkills, setAgentSkills] = useState<IvyeaSkillInfo[]>([]);
   const [agentErr, setAgentErr] = useState("");
   const [loading, setLoading] = useState(true);
-  const [showGithubImport, setShowGithubImport] = useState(false);
-  const [showNewSkill, setShowNewSkill] = useState(false);
   const sub: ManageSub = (MANAGE_SUBS.find((x) => x.key === searchParams.get("sub"))?.key) || "files";
   const switchSub = (next: ManageSub) => setSearchParams((prev) => {
     const p = new URLSearchParams(prev);
@@ -271,12 +267,6 @@ function SkillsTab({ canRunSkillHub }: { canRunSkillHub: boolean }) {
             <div className="cap-manage-bar">
               <Segmented<ManageSub> size="sm" value={sub} onChange={switchSub}
                 options={MANAGE_SUBS.map((x) => ({ value: x.key, label: x.label }))} />
-              {sub === "files" && (
-                <div className="cap-manage-actions">
-                  <Button icon="plus" onClick={() => setShowNewSkill(true)}>新建</Button>
-                  <Button onClick={() => setShowGithubImport(true)}>从 GitHub 导入</Button>
-                </div>
-              )}
             </div>
             {sub === "files" && <SkillBrowse />}
             {sub === "trash" && <TrashList />}
@@ -285,16 +275,6 @@ function SkillsTab({ canRunSkillHub }: { canRunSkillHub: boolean }) {
         )}
       </Suspense>
 
-      {showNewSkill && (
-        <Suspense fallback={null}>
-          <NewSkillDialog onClose={() => setShowNewSkill(false)} />
-        </Suspense>
-      )}
-      {showGithubImport && (
-        <Suspense fallback={null}>
-          <ImportGitHubDialog onClose={() => setShowGithubImport(false)} />
-        </Suspense>
-      )}
     </>
   );
 }

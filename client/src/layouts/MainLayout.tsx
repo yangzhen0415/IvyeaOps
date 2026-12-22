@@ -96,6 +96,7 @@ const NAV: NavSection[] = [
       { to: "/digital-human", icon: "◉", label: "数字人口播" },
       { to: "/motion-transfer", icon: "↔", label: "动作迁移" },
       { to: "/product-content", icon: "▤", label: "商品内容工作室" },
+      { to: "/amazon-image-studio", icon: "▣", label: "亚马逊图片工作台" },
     ],
   },
   {
@@ -103,6 +104,8 @@ const NAV: NavSection[] = [
     items: [
       { to: "/cargo-loading", icon: "▦", label: "物流装箱与装柜" },
       { to: "/freight", icon: "⊞", label: "头程比价" },
+      { to: "/offsite-finder", icon: "⌕", label: "站外反查", admin: true, key: "offsite-finder" },
+      { to: "/product-dossier", icon: "▤", label: "选品档案", admin: true, key: "product-dossier" },
     ],
   },
 ];
@@ -130,6 +133,8 @@ const PATH_LABEL: Record<string, string> = {
   "/skill": "~/SkillStudio",
   "/agent": "~/AgentOS",
   "/hub-settings": "~/系统配置",
+  "/offsite-finder": "~/站外反查",
+  "/product-dossier": "~/选品档案",
 };
 
 export default function MainLayout() {
@@ -158,7 +163,9 @@ export default function MainLayout() {
   // Pinned skill tools → dynamic sidebar entries. Refreshed on mount and when
   // a tool is pinned/unpinned (SkillTools dispatches 'ivyea-ops:pinned-changed').
   const [pinnedTools, setPinnedTools] = useState<{ name: string; icon: string; label: string }[]>([]);
+  const canRunTools = isAdmin || permissions.includes("tools");
   useEffect(() => {
+    if (!canRunTools) { setPinnedTools([]); return; }
     let alive = true;
     const load = async () => {
       try {
@@ -182,7 +189,7 @@ export default function MainLayout() {
     const onChange = () => load();
     window.addEventListener("ivyea-ops:pinned-changed", onChange);
     return () => { alive = false; window.removeEventListener("ivyea-ops:pinned-changed", onChange); };
-  }, []);
+  }, [canRunTools]);
 
   const [appVersion, setAppVersion] = useState("dev");
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);

@@ -120,6 +120,9 @@ class ChatBody(BaseModel):
     #    或跑一轮纯文本都做不到。留空/False 时由 _chat_payload 剔除，
     #    daemon 看到的 payload 与改动前逐字一致 —— 老调用方零影响。
     skill: str = Field(default="", max_length=200)
+    # Resolved by the website for this turn only, never forward these IDs to the daemon.
+    operation_skill: str = Field(default="", max_length=300, exclude=True)
+    extensions: list[str] = Field(default_factory=list, max_length=5, exclude=True)
     # 本轮用哪个主脑模型（agent ≥ v1.15.4），形如 "openrouter:x-ai/grok-4.6"。
     # 留空 = 用 agent 的全局主脑，且由 _chat_payload 整个剔除 —— 老 daemon 收到的
     # payload 与改动前逐字一致。任务台的模型选择器就是逐轮下发它：agent 的模型本来

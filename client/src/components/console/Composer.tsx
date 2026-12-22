@@ -6,9 +6,11 @@
  * （workspace / plan_mode+approval / skill / model），选了就真的按那个跑 ——
  * 包括最右那枚模型芯片：它下发 payload.model，只对这条会话生效。
  */
-import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent } from "react";
+import { Link } from "react-router-dom";
 import Icon from "../Icon";
 import ChipMenu from "./ChipMenu";
+import { ExtensionMenu, OperationMenu, useOperationCatalog } from "./ComposerExtensions";
 import {
   APPROVAL_MODES,
   APPROVAL_INFO,
@@ -64,6 +66,9 @@ export type ComposerValue = {
    */
   goal?: boolean;
   skill: string;
+  /** Skill 中心的完整路径，和 Agent 原生的 skill ID 二选一。 */
+  operationSkill?: string;
+  extensions?: string[];
   /** 套用的预设名。只用来显示那枚芯片，让人知道现在带着谁的人设在跑。 */
   preset?: string;
   /** 预设携带的人设，会整段并进这一轮的系统提示。 */
@@ -81,8 +86,11 @@ export default function Composer({
   busy,
   queue = [],
   onQueueRemove,
-  skills,
-  workspaces,
+  personal = false,
+  personalModel,
+  personalConfigured,
+  skills = [],
+  workspaces = [],
   workspacePaths,
   onNewWorkspace,
   references = [],
@@ -96,14 +104,14 @@ export default function Composer({
   docs = [],
   onDocsChange,
   onDocToKnowledge,
-  modelLabel,
+  modelLabel = "",
   modelLockedHint,
   modelValue = "",
   onModelChange,
   modelSwitchable = false,
   onModelSettings,
   onModelDefault,
-  placeholder = "告诉 Ivyea 你想做什么，剩下的交给我……",
+  placeholder,
   autoFocus,
   compact,
   attaching,
@@ -125,8 +133,11 @@ export default function Composer({
   /** 已经说出去、但还没被这一轮读到的追加指令。 */
   queue?: { id: string; text: string; state: "sending" | "injected" | "queued" }[];
   onQueueRemove?: (id: string) => void;
-  skills: IvyeaSkillInfo[];
-  workspaces: string[];
+  personal?: boolean;
+  personalModel?: string;
+  personalConfigured?: boolean;
+  skills?: IvyeaSkillInfo[];
+  workspaces?: string[];
   /** 工作区 → 绑的目录，菜单里当副标题。 */
   workspacePaths?: Record<string, string>;
   /** 点了下拉里的「新建工作区…」。由 Console 弹出创建流程。 */
@@ -162,14 +173,14 @@ export default function Composer({
    * 没反应的假开关。agent ≥ v1.15.4 支持按轮次指定模型后才真的可切 —— 所以
    * modelSwitchable 为假（老 agent）时仍然只跳「系统配置」，不给假开关。
    */
-  modelLabel: string;
+  modelLabel?: string;
   /** 模型位只读时的原因（见 ModelPicker.lockedHint）。 */
   modelLockedHint?: string;
   /** 本会话选中的模型 id（`provider:model`）；"" = 跟随全局。 */
   modelValue?: string;
   onModelChange?: (id: string) => void;
   modelSwitchable?: boolean;
-  onModelSettings: () => void;
+  onModelSettings?: () => void;
   /** 把选中的模型写成全局默认。不给就不显示那个按钮。 */
   onModelDefault?: (id: string) => Promise<void>;
   placeholder?: string;
@@ -186,17 +197,36 @@ export default function Composer({
   // ── `/` 命令与 `@` 引用 ────────────────────────────────────────────────────
   // 触发规则：光标前最后一个 token 以 / 或 @ 开头，且它处在行首或空白之后。
   // 这样正常打字里的 a@b、路径里的 / 都不会误触发。
-  const [menu, setMenu] = useState<{ kind: "slash" | "at"; query: string; from: number } | null>(null);
+  const [menu, setMenu] = useState<{ kind: "slash" | "at" | "operation"; query: string; from: number } | null>(null);
   const [cursor, setCursor] = useState(0);
+  const operationId = useId();
+  const isOperation = menu?.kind === "operation";
+  const catalog = useOperationCatalog(isOperation || Boolean(value.operationSkill));
+  const selectedOperation = catalog.items.find(s => s.name === value.operationSkill);
+  const selectedAgentSkill = !personal && !value.operationSkill && value.skill;
+  const hasExtensions = Boolean(value.extensions?.length || value.operationSkill);
+  const defaultHint = catalog.allowed
+    ? "告诉我你想做什么，输入 / 选择 Skill"
+    : "告诉我你想做什么，或从下方选择一个场景";
 
   const detectMenu = (text: string, caret: number) => {
     const before = text.slice(0, caret);
-    const m = before.match(/(^|\s)([/@])([^\s]*)$/);
+    const slash = before.match(/(?:^|\s)([/／]{1,2})((?!\d)[\p{L}\p{N}_-]*)$/u);
+    if (slash) {
+      const query = slash[2].toLowerCase();
+      const from = caret - slash[1].length - slash[2].length;
+      // Keep explicit admin shortcuts and make the full command menu available with //.
+      const command = !personal && (slash[1].length === 2 || query === "goal" || query === "model" || query === "new");
+      if (!command && catalog.allowed && slash[1].length === 1) return { kind: "operation" as const, query, from };
+      if (!personal) return { kind: "slash" as const, query, from };
+    }
+    if (personal) return null;
+    const m = before.match(/(?:^|\s)@([^\s]*)$/);
     if (!m) return null;
     return {
-      kind: (m[2] === "/" ? "slash" : "at") as "slash" | "at",
-      query: m[3].toLowerCase(),
-      from: caret - m[3].length - 1,
+      kind: "at" as const,
+      query: m[1].toLowerCase(),
+      from: caret - m[1].length - 1,
     };
   };
 
@@ -210,6 +240,7 @@ export default function Composer({
    * 他随时可以改回去。关掉目标模式不动档位 —— 那是他自己的选择，不该被回滚。
    */
   const toggleGoal = () => {
+    if (personal || hasExtensions) { onChange({ goal: !value.goal }); return; }
     if (value.goal) { onChange({ goal: false }); return; }
     onChange({ goal: true, approval: "full" });
   };
@@ -227,6 +258,7 @@ export default function Composer({
         // （readonly/ask/full）。两边别混，换算统一走 approvalFromWire。
         run: () => onChange({
           skill: p.skill,
+          operationSkill: "",
           approval: approvalFromWire(p.approval),
           ...(p.workspace ? { workspace: p.workspace } : {}),
           // 有人设才挂芯片；没写人设的预设不该凭空多出一枚
@@ -238,7 +270,7 @@ export default function Composer({
     for (const s of skills) {
       items.push({
         key: "skill:" + s.id, label: `技能 · ${s.title || s.id}`, hint: s.domain,
-        run: () => onChange({ skill: s.id }),
+        run: () => onChange({ skill: s.id, operationSkill: "" }),
       });
     }
     for (const sc of scenes) {
@@ -247,7 +279,7 @@ export default function Composer({
         run: () => onChange({ text: sc.prompt }),
       });
     }
-    for (const m of APPROVAL_MODES) {
+    for (const m of hasExtensions ? [] : APPROVAL_MODES) {
       items.push({
         key: "mode:" + m.value, label: `审批 · ${m.label}`, hint: m.hint,
         run: () => onChange({ approval: m.value }),
@@ -258,7 +290,7 @@ export default function Composer({
       key: "goal",
       label: value.goal ? "目标模式 · 关闭" : "目标模式 · 打开",
       keywords: "goal 目标 目标模式 达成 验收",
-      hint: value.goal ? "回到普通轮次：一问一答，说完就停"
+      hint: value.goal ? "回到普通轮次：一问一答，说完就停" : hasExtensions ? "分解任务并核对目标，保持只读"
                        : "拆成验收标准，自测自修循环到达成为止（会切到完全放行）",
       run: () => toggleGoal(),
     });
@@ -269,15 +301,26 @@ export default function Composer({
       label: "模型 · 切换主脑",
       keywords: "model 模型 主脑 llm",
       hint: modelSwitchable ? (modelValue ? modelValue : modelLabel) : (modelLockedHint || "当前 Agent 版本不支持，去系统配置切换"),
-      run: () => (modelSwitchable ? setModelOpen((n) => n + 1) : onModelSettings()),
+      run: () => (modelSwitchable ? setModelOpen((n) => n + 1) : onModelSettings?.()),
     });
     if (onNewTask) items.push({ key: "new", label: "新建任务", run: onNewTask });
     return items;
-  }, [presets, skills, scenes, onNewTask, onChange,
+  }, [presets, skills, scenes, onNewTask, onChange, hasExtensions, personal,
       modelSwitchable, modelValue, modelLabel, modelLockedHint, onModelSettings, value.goal]);
 
+  const operations = useMemo(() => {
+    if (menu?.kind !== "operation") return [];
+    const q = menu.query;
+    if (!q) return catalog.items;
+    // 名称命中排在描述之前，避免用户选到仅仅提及关键词的技能。
+    const titles = catalog.items.filter(s => (s.title + " " + s.name).toLowerCase().includes(q));
+    const hits = new Set(titles);
+    return titles.concat(catalog.items.filter(s => !hits.has(s)
+      && (s.category + " " + s.description).toLowerCase().includes(q)));
+  }, [catalog.items, menu]);
+
   const matches = useMemo(() => {
-    if (!menu) return [] as { key: string; label: string; hint?: string; run: () => void }[];
+    if (!menu || menu.kind === "operation") return [] as { key: string; label: string; hint?: string; run: () => void }[];
     const q = menu.query;
     const pool = menu.kind === "slash"
       ? slashItems
@@ -292,9 +335,47 @@ export default function Composer({
 
   const [active, setActive] = useState(0);
   useEffect(() => { setActive(0); }, [menu?.kind, menu?.query]);
+  const matchCount = isOperation ? operations.length : matches.length;
+
+  // React writes the controlled value before this effect. Restore the insertion
+  // point there so a fast second input can't race a delayed focus callback.
+  const nextCaret = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    const position = nextCaret.current;
+    if (position === null) return;
+    nextCaret.current = null;
+    taRef.current?.focus();
+    taRef.current?.setSelectionRange(position, position);
+  }, [value.text, menu]);
+
+  const openOperations = () => {
+    const pos = taRef.current?.selectionStart ?? value.text.length;
+    const current = detectMenu(value.text, pos);
+    if (current?.kind === "operation") {
+      setCursor(pos);
+      setMenu(current);
+      nextCaret.current = pos;
+      return;
+    }
+    const head = value.text.slice(0, pos);
+    const trigger = head && !/\s$/.test(head) ? " /" : "/";
+    const end = pos + trigger.length;
+    onChange({ text: head + trigger + value.text.slice(taRef.current?.selectionEnd ?? pos) });
+    setCursor(end);
+    setMenu({ kind: "operation", query: "", from: pos });
+    nextCaret.current = end;
+  };
 
   /** 选中一项：执行它，并把输入框里那段 `/xxx`（或 `@xxx`）替换掉。 */
   const choose = (idx: number) => {
+    if (menu?.kind === "operation") {
+      const skill = operations[idx];
+      if (!skill) return;
+      onChange({ operationSkill: skill.name, skill: "", text: value.text.slice(0, menu.from) + value.text.slice(cursor) });
+      setMenu(null);
+      nextCaret.current = menu.from;
+      return;
+    }
     const it = matches[idx];
     if (!it || !menu) return;
     it.run();
@@ -332,15 +413,16 @@ export default function Composer({
     el.style.minHeight = keepMin;   // 交还给 CSS：真正的下限还是它说了算
   }, [value.text, compact]);
 
-  const canFollowUp = Boolean(busy && onFollowUp);
+  // 追加消息接口只接收文本，有扩展的草稿留到下一轮发送。
+  const canFollowUp = Boolean(busy && onFollowUp && !hasExtensions);
 
   const submit = () => {
     const text = value.text.trim();
-    if (!text) return;
+    if (!text || attaching) return;
     if (busy) {
       // 跑着的时候按发送 = 追加指令。能真插进这一轮就插（agent 在两个工具步之间
       // 读走），插不进去就排到本轮结束后发 —— 由 Console 判定并在队列条上说清楚。
-      if (!onFollowUp) return;
+      if (!canFollowUp || !onFollowUp) return;
       onFollowUp(text);
       onChange({ text: "" });
       return;
@@ -349,14 +431,20 @@ export default function Composer({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Backspace" && !value.text && value.operationSkill) {
+      e.preventDefault();
+      onChange({ operationSkill: "" });
+      return;
+    }
     // 正在打 / 或 @ 时，回车一律归菜单 —— **哪怕一个都没匹配上**。
     // 否则输入 `/预算` 这种没命中的查询，回车会把这行原文当消息发出去
     // （实测踩到）。没匹配时回车只是收起菜单，让人接着改。
     if (menu) {
       if (e.key === "Escape") { e.preventDefault(); setMenu(null); return; }
-      if (matches.length) {
-        if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => (i + 1) % matches.length); return; }
-        if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => (i - 1 + matches.length) % matches.length); return; }
+      if (matchCount) {
+        if (e.key === "ArrowDown") { e.preventDefault(); setActive((i) => (i + 1) % matchCount); return; }
+        if (e.key === "ArrowUp") { e.preventDefault(); setActive((i) => (i - 1 + matchCount) % matchCount); return; }
         if ((e.key === "Enter" || e.key === "Tab") && !e.nativeEvent.isComposing) {
           e.preventDefault(); choose(active); return;
         }
@@ -396,6 +484,11 @@ export default function Composer({
 
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
     const files = Array.from(e.clipboardData?.files || []);
+    if (personal && files.length) {
+      e.preventDefault();
+      files.forEach((file) => onAttach?.(file));
+      return;
+    }
     if (files.some((f) => f.type.startsWith("image/"))) {
       e.preventDefault();          // 别让图片同时以文件名形式插进文本
       addImageFiles(files);
@@ -404,6 +497,11 @@ export default function Composer({
 
   const onDrop = (e: React.DragEvent) => {
     const files = Array.from(e.dataTransfer?.files || []);
+    if (personal && files.length) {
+      e.preventDefault();
+      files.forEach((file) => onAttach?.(file));
+      return;
+    }
     if (files.some((f) => f.type.startsWith("image/"))) {
       e.preventDefault();
       addImageFiles(files);
@@ -422,8 +520,8 @@ export default function Composer({
    */
   const pickFile = (e: ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const pics = files.filter((f) => f.type.startsWith("image/"));
-    const docs = files.filter((f) => !f.type.startsWith("image/"));
+    const pics = personal ? [] : files.filter((f) => f.type.startsWith("image/"));
+    const docs = personal ? files : files.filter((f) => !f.type.startsWith("image/"));
     if (pics.length) addImageFiles(pics);
     if (onAttach) for (const f of docs) onAttach(f);
     if (fileRef.current) fileRef.current.value = "";
@@ -443,10 +541,14 @@ export default function Composer({
 
   return (
     <div className={"cc-composer" + (compact ? " compact" : "")}>
+      {isOperation && (
+        <OperationMenu anchor={taRef} id={operationId} items={operations} active={active} onSelect={choose} showCommandsHint={!personal}
+          loading={catalog.loading} error={catalog.error} onRetry={catalog.retry} />
+      )}
       {menu && matches.length > 0 && (
         <div className="cc-menu">
           <div className="cc-menu-head">
-            {menu.kind === "slash" ? "/ 命令 —— 预设 · 技能 · 场景 · 审批档位" : "@ 引用知识库内容"}
+            {menu.kind === "slash" ? "// 命令 · 预设 · 技能 · 场景 · 审批档位" : "@ 引用知识库内容"}
           </div>
           {matches.map((it, i) => (
             <button
@@ -536,18 +638,42 @@ export default function Composer({
         </div>
       )}
 
+      {(value.operationSkill || selectedAgentSkill) && (
+        <div className="cc-operation-tags">
+          <button className="cc-operation-tag" type="button"
+            onClick={() => { onChange({ operationSkill: "", skill: "" }); taRef.current?.focus(); }}
+            title="移除技能">
+            <Icon name="skill" size={14} />
+            <span>{value.operationSkill
+              ? selectedOperation?.title || value.operationSkill.split("/").pop()
+              : skills.find(s => s.id === selectedAgentSkill)?.title || selectedAgentSkill}</span>
+            <Icon name="x" size={13} />
+          </button>
+        </div>
+      )}
       <textarea
         ref={taRef}
         className="cc-input scroll-thin"
+        aria-label="任务描述"
+        aria-autocomplete={catalog.allowed ? "list" : undefined}
+        aria-controls={isOperation ? operationId : undefined}
+        aria-activedescendant={isOperation && operations[active] ? operationId + "-" + active : undefined}
         value={value.text}
-        placeholder={canFollowUp ? "正在跑…… 想补一句就直接说，会插进这一轮" : placeholder}
+        placeholder={canFollowUp ? "正在跑…… 想补一句就直接说，会插进这一轮" : placeholder || defaultHint}
         rows={1}
         onChange={onInput}
         onKeyDown={onKeyDown}
         onPaste={onPaste}
         onDrop={onDrop}
         onDragOver={(e) => e.preventDefault()}
-        onBlur={() => window.setTimeout(() => setMenu(null), 120)}
+        onBlur={() => setMenu(null)}
+        onSelect={(event) => {
+          const el = event.currentTarget;
+          if (menu && (el.selectionStart !== cursor || el.selectionEnd !== cursor)) {
+            setCursor(el.selectionStart);
+            setMenu(el.selectionStart === el.selectionEnd ? detectMenu(el.value, el.selectionStart) : null);
+          }
+        }}
       />
       {/*
         * 底栏分左右两组：左边是"这一轮怎么跑"（工作区 / 审批档位 / 人设），
@@ -560,14 +686,22 @@ export default function Composer({
           <button
             type="button"
             className="cc-chip cc-chip-icon"
-            title="选图片就直接给我看（和粘贴一样），选文档就带进这轮对话；想长期留着再点附件上的「收进知识库」"
+            aria-label="添加附件"
+            title={personal ? "添加文本、表格、Word 或 PDF 作为本轮资料" : "选图片就直接给我看，选文档就带进这轮对话"}
             onClick={() => fileRef.current?.click()}
             disabled={!onAttach || attaching}
           >
             {attaching ? <span className="spin" /> : <Icon name="attach" size={15} />}
           </button>
-          <input ref={fileRef} type="file" multiple style={{ display: "none" }} onChange={pickFile} />
-
+          <input ref={fileRef} type="file" multiple style={{ display: "none" }} onChange={pickFile}
+            accept={personal ? ".txt,.md,.csv,.tsv,.json,.xlsx,.docx,.pdf" : undefined} />
+          <ExtensionMenu allowSkills={catalog.allowed} onOpenSkills={openOperations}
+            selected={value.extensions ?? []} onChange={(extensions) => onChange({ extensions })} />
+          {personal ? (
+            <span className="cc-chip cc-chip-ws cc-personal-workspace" title="个人工作区 · 仅当前账号可见">
+              <Icon name="file" size={14} /><span className="cc-chip-label">个人工作区</span>
+            </span>
+          ) : <>
           <ChipMenu
             className="cc-chip-ws"
             icon="file"
@@ -578,7 +712,12 @@ export default function Composer({
             options={workspaceOptions}
             footer={onNewWorkspace ? { icon: "plus", label: "新建工作区", onClick: onNewWorkspace } : undefined}
           />
-          <ChipMenu
+          {hasExtensions ? (
+            <button type="button" className="cc-chip cc-chip-mode cc-extension-mode" disabled
+              aria-label="只读" title="使用 Skill 或 MCP 时，本轮仅做只读分析">
+              <Icon name="mode-readonly" size={14} /><span className="cc-chip-label">只读</span>
+            </button>
+          ) : <ChipMenu
             className={"cc-chip-mode tone-" + approvalTone}
             icon={"mode-" + value.approval}
             label={APPROVAL_INFO[value.approval].label}
@@ -587,7 +726,8 @@ export default function Composer({
             width={336}
             onChange={(v) => onChange({ approval: v as ApprovalMode })}
             options={APPROVAL_MODES.map((m) => ({ value: m.value, label: m.label, sub: m.hint, icon: "mode-" + m.value, tone: m.tone }))}
-          />
+          />}
+          </>}
           {/*
             * 目标模式。放在审批档位右边，因为它俩回答的是同一类问题："这一轮会
             * 怎么跑"。开着的时候必须一眼看得出来 —— 这是**唯一**一个会让 agent
@@ -597,7 +737,8 @@ export default function Composer({
             type="button"
             className={"cc-chip cc-chip-mode cc-chip-goal" + (value.goal ? " is-on" : "")}
             aria-pressed={value.goal ? "true" : "false"}
-            title={value.goal
+            aria-label="目标模式"
+            title={personal || hasExtensions ? "让模型拆解任务，给出执行步骤并核对目标" : value.goal
               ? "目标模式：开。我会先把你的话拆成可验收的标准，然后自己规划、执行、真实测试、修完再测，逐条通过才收尾。点一下关掉。"
               : "目标模式：把这句话当成一个要达成的目标 —— 我拆出验收标准后自测自修循环到全部达成，中途你随时能打断。打开会把审批档位切到「完全放行」。"}
             onClick={toggleGoal}
@@ -605,7 +746,7 @@ export default function Composer({
             <Icon name="goal" size={14} />
             <span className="cc-chip-label">目标模式</span>
           </button>
-          {value.preset && (
+          {!personal && value.preset && (
             /*
              * 人设**必须可见**。一段看不见的系统提示在悄悄改变回答的口吻和判断标准，
              * 用户只会觉得"今天的 Agent 怪怪的"却不知道为什么。所以套用预设后摆一枚
@@ -625,16 +766,22 @@ export default function Composer({
         </div>
 
         <div className="cc-bar-right">
-          <ModelPicker
+          {personal ? (
+            <Link to="/connections#assistant_provider" className="cc-chip cc-chip-model"
+              title={personalConfigured ? "更换个人文字模型" : "前往我的连接配置文字模型"}>
+              <Icon name="model" size={15} />
+              <span className="cc-chip-label">{personalConfigured ? personalModel || "个人文字模型" : "配置文字模型"}</span>
+            </Link>
+          ) : <ModelPicker
             currentLabel={modelLabel}
             value={modelValue}
             onChange={(id) => onModelChange?.(id)}
             switchable={modelSwitchable}
             lockedHint={modelLockedHint}
-            onOpenSettings={onModelSettings}
+            onOpenSettings={() => onModelSettings?.()}
             onSetDefault={onModelDefault}
             openSignal={modelOpen}
-          />
+          />}
           {busy && onStop && (
             /*
              * 停止**不再是主键**（跑着的时候主键是"追加发送"），但它现在是**真的
@@ -651,7 +798,8 @@ export default function Composer({
             type="button"
             className={"cc-send" + (canFollowUp ? " cc-send-followup" : "")}
             onClick={submit}
-            disabled={(busy && !canFollowUp) || !value.text.trim()}
+            disabled={attaching || (busy && !canFollowUp) || !value.text.trim()}
+            aria-label={canFollowUp ? "追加指令" : "发送"}
             title={canFollowUp ? "追加给正在跑的这一轮（Enter）" : "发送（Enter）"}
           >
             <Icon name="send" size={17} strokeWidth={2.4} />

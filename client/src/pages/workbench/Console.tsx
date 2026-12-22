@@ -121,7 +121,7 @@ function ConsoleInner({ embedded = false, sessionId: embedSession = "",
   const resetSession = useCallback(() => {
     resetState();
     setFollowUps([]);
-    setComposer((c) => ({ ...c, text: "" }));
+    setComposer((c) => ({ ...c, text: "", operationSkill: "", extensions: [] }));
   }, [resetState, setFollowUps, setComposer]);
   const entry = useConsoleEntry({ embedded, embedSession, resetSignal, onSessionChange, location, navigate,
                                   resetSession, setComposer });

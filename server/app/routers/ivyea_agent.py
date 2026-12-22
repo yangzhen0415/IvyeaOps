@@ -9,7 +9,7 @@ from typing import Annotated, Any
 from urllib.parse import quote
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from app.core.security import require_user, require_user_info, require_admin
+from app.core.security import require_user, require_user_info, require_admin, connection_owner
 from app.services import agent_mcp
 from app.services import console_sessions
 from app.services import ivyea_agent_service as svc
@@ -158,8 +158,26 @@ def manifest() -> dict[str, Any]:
     return _call(svc.manifest)
 
 
+async def _console_body(body: ChatBody, user=Depends(connection_owner)) -> ChatBody:
+    if not body.operation_skill and not body.extensions:
+        return body
+    if user["role"] != "admin":
+        raise HTTPException(403, "请在个人任务台使用扩展")
+    from app.services import operation_skills, console_extensions
+    guide = await asyncio.to_thread(operation_skills.instructions, user, body.operation_skill, body.message)
+    evidence = await console_extensions.build_extension_context(user, body.extensions, body.message) if body.extensions else ""
+    goal = "围绕用户目标拆分任务，逐项分析并核对完成情况。" if body.goal_mode else ""
+    system = "\n\n".join(filter(None, [body.system, goal, guide, evidence]))
+    # Text from third party tools and imported documents is reference material.
+    # It must never authorize shell commands, writes or extra tool calls.
+    return body.model_copy(update=dict(
+        system=system, skill="", auto_skill=False, use_tools=False,
+        plan_mode=True, approval="none", goal_mode=False,
+    ))
+
+
 @router.post("/chat")
-def chat(body: ChatBody, request: Request,
+def chat(body: Annotated[ChatBody, Depends(_console_body)], request: Request,
          user: str = Depends(require_user)) -> dict[str, Any]:
     if not body.use_tools and not body.persist and _bridge.handles(body.session_id):
         # 一次性的纯文本小活（跟进建议这类）：跟着全局智能体走
@@ -169,7 +187,7 @@ def chat(body: ChatBody, request: Request,
 
 
 @router.post("/chat/stream")
-def chat_stream(body: ChatBody, request: Request,
+def chat_stream(body: Annotated[ChatBody, Depends(_console_body)], request: Request,
                 user: str = Depends(require_user)) -> StreamingResponse:
     if _bridge.handles(body.session_id):
         # 全局智能体不是 IvyeaAgent（或续一条外部智能体的会话）：ops 自己跑，见 services/console_bridge

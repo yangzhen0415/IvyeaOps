@@ -50,7 +50,9 @@ export function useSendTurn(d: SendDeps) {
     if (!text || busy) return;
 
     setFollowUps([]);
-    setComposer((c) => ({ ...c, text: "" }));
+    const operation = raw === undefined ? composer.operationSkill : "";
+    const extensions = raw === undefined ? composer.extensions : [];
+    setComposer((c) => raw === undefined ? { ...c, text: "", operationSkill: "", extensions: [] } : c);
     // 图和 @ 引用都是**这一轮**的东西，和文字一起清空。
     // 原来清在这个函数的末尾，于是：一轮动辄几分钟，这几分钟里图还挂在输入框上
     // （用户原话："文字出去了，但是图还显示在输入框里面"）；而中止/断链那两个
@@ -118,8 +120,10 @@ export function useSendTurn(d: SendDeps) {
           message: text,
           session_id: sessionId || undefined,
           workspace: composer.workspace && composer.workspace !== "默认工作区" ? composer.workspace : undefined,
-          skill: composer.skill || undefined,
-          auto_skill: !composer.skill,
+          skill: operation ? undefined : composer.skill || undefined,
+          auto_skill: !composer.skill && !operation,
+          operation_skill: operation || undefined,
+          extensions: extensions?.length ? extensions : undefined,
           // 本轮主脑。老 agent 不认识这个字段会直接忽略，且没选模型时 ops 后端
           // 会整个剔除它 —— 两个方向都安全。
           model: modelSwitchable && modelPick ? modelPick : undefined,
@@ -162,7 +166,16 @@ export function useSendTurn(d: SendDeps) {
       }
       // serve 明说失败（模型报错/额度不足）不走这里：那是 error 事件，由 turnStream 的
       // onError 当场写进气泡。到这里的都是传输层的问题。
-      if (liveSid) {
+      if (e?.status && (operation || extensions?.length)) {
+        // A rejected pre-stream extension request has no live turn to reconnect to.
+        patchTurn(aiId, { failed: true, running: false, text: e.message || "扩展调用失败，请检查连接。" });
+        setComposer(c => c.text || c.operationSkill || c.extensions?.length ? c : {
+          ...c, text, operationSkill: operation, extensions,
+        });
+        setDocs(sentDocs);
+        setImages(sentImages);
+        setPicked(sentPicked);
+      } else if (liveSid) {
         // 传输断链，但 serve 端的轮次独立继续执行 —— 不重发（重发会把同一个多分钟的
         // agentic 轮次再跑一遍），**改为接回活轮日志**：断的只是这根管子，进度一条
         // 都没丢，重新接上就能继续看它跑。接不上（老 agent 没有这个端点）才退回轮询落盘的回答。

@@ -162,6 +162,8 @@ export type IvyeaChatPayload = {
   model?: string;
   /** 让 serve 按用户问题自动匹配 skill 并回发 skill_match 事件。 */
   auto_skill?: boolean;
+  operation_skill?: string;
+  extensions?: string[];
   /**
    * 审批三档（线上语义，界面档位见 lib/approvalModes）：
    * "none"=只读（默认）；"remote"=写操作弹前端审批卡；"auto"=完全放行、不再弹卡。
@@ -491,11 +493,35 @@ async function pumpSse(res: Response, handlers: IvyeaStreamHandlers) {
     } catch {
       detail = await res.text().catch(() => "");
     }
-    throw new Error(detail || `HTTP ${res.status}`);
+    throw Object.assign(new Error(detail || `HTTP ${res.status}`), { status: res.status });
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
+  // Some relay models emit tool calls as pseudo-XML text ("<|DSML|...|>") instead of
+  // using the tool_calls channel. Strip those blocks so raw markup never reaches the chat.
+  let pendingToolMarkup = "";
+  // Outermost DSML block: "<| | DSML | | calls>" ... "</| | DSML | | calls>".
+  const DSML_OPEN = /<\|\s*\|?\s*DSML\s*\|?\s*\|?\s*calls\s*\|?>/g;
+  const DSML_CLOSE = /<\/\|\s*\|?\s*DSML\s*\|?\s*\|?\s*calls\s*\|?\s*>/g;
+  const stripToolMarkup = (chunk: string): string => {
+    const s = pendingToolMarkup + chunk;
+    pendingToolMarkup = "";
+    let text = "";
+    let i = 0;
+    while (true) {
+      DSML_OPEN.lastIndex = 0;
+      const open = DSML_OPEN.exec(s.slice(i));
+      if (!open) { text += s.slice(i); break; }
+      const start = i + open.index;
+      text += s.slice(i, start);
+      DSML_CLOSE.lastIndex = 0;
+      const close = DSML_CLOSE.exec(s.slice(start));
+      if (!close) { pendingToolMarkup = s.slice(start); break; }
+      i = start + close.index + close[0].length;
+    }
+    return text;
+  };
   const emit = (block: string) => {
     let event = "message";
     const dataLines: string[] = [];
@@ -507,8 +533,17 @@ async function pumpSse(res: Response, handlers: IvyeaStreamHandlers) {
     let data: any = dataLines.join("\n");
     try { data = JSON.parse(data); } catch { /* keep raw string */ }
     if (event === "start") handlers.onStart?.(data);
-    else if (event === "token") handlers.onToken?.(typeof data === "string" ? data : data.text || "");
-    else if (event === "final") handlers.onFinal?.(data);
+    else if (event === "token") {
+      const clean = stripToolMarkup(typeof data === "string" ? data : data.text || "");
+      if (clean) handlers.onToken?.(clean);
+    }
+    else if (event === "final") {
+      pendingToolMarkup = "";
+      if (data && typeof data === "object" && typeof data.answer === "string") {
+        data = { ...data, answer: stripToolMarkup(data.answer) };
+      }
+      handlers.onFinal?.(data);
+    }
     else if (event === "error") handlers.onError?.(data);
     // 结构化事件（agent serve ≥ v1.9）。老版本不发这些，走下面的自由文本兜底，
     // 所以升级前后前端都不会白屏。

@@ -1,13 +1,14 @@
 import { lazyRetry } from "./lib/lazyRetry";
 import CreativeShell from "./pages/workbench/CreativeShell";
 import { createContext, Suspense, useContext, useEffect, useState } from "react";
-import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from "react-router-dom";
 import MainLayout from "./layouts/MainLayout";
 import ErrorBoundary from "./components/ErrorBoundary";
 import { ConfirmProvider } from "./components/ConfirmDialog";
 import AutoFixProvider from "./components/AutoFixProvider";
 import Login from "./pages/Login";
 import NotFound from "./pages/NotFound";
+import { EmptyState } from "./components/ds";
 import Home from "./pages/workbench/Home";
 const AuditLog = lazyRetry(() => import("./pages/workbench/AuditLog"));
 const PersonalOps = lazyRetry(() => import("./pages/workbench/PersonalOps"));
@@ -30,11 +31,6 @@ const MarketingStudio = lazyRetry(() => import("./pages/workbench/MarketingStudi
 const DeveloperApi = lazyRetry(() => import("./pages/workbench/DeveloperApi"));
 const KeywordStrategy = lazyRetry(() => import("./pages/workbench/KeywordStrategy"));
 const Tools = lazyRetry(() => import("./pages/workbench/Tools"));
-const SkillStudio = lazyRetry(() => import("./pages/workbench/Capabilities"));
-const StatsOverview = lazyRetry(() => import("./pages/workbench/Home"));
-const SkillBrowse = lazyRetry(() => import("./pages/skill/SkillBrowse"));
-const TrashList = lazyRetry(() => import("./pages/skill/TrashList"));
-const SettingsPage = lazyRetry(() => import("./pages/skill/SettingsPage"));
 const ListingWorkbench = lazyRetry(() => import("./pages/workbench/listing/ListingWorkbench"));
 const Market = lazyRetry(() => import("./pages/workbench/Market"));
 const Playbook = lazyRetry(() => import("./pages/workbench/Playbook"));
@@ -53,6 +49,8 @@ const Approvals = lazyRetry(() => import("./pages/workbench/Approvals"));
 const UserManual = lazyRetry(() => import("./pages/workbench/UserManual"));
 const PersonalConnections = lazyRetry(() => import("./pages/workbench/PersonalConnections"));
 const FreightQuote = lazyRetry(() => import("./pages/workbench/FreightQuote"));
+const OffsiteFinder = lazyRetry(() => import("./pages/workbench/OffsiteFinder"));
+const ProductDossier = lazyRetry(() => import("./pages/workbench/ProductDossier"));
 const Users = lazyRetry(() => import("./pages/workbench/Users"));
 const ImageGen = lazyRetry(() => import("./pages/workbench/ImageGen"));
 const ImageTranslate = lazyRetry(() => import("./pages/workbench/ImageTranslate"));
@@ -167,6 +165,11 @@ function AdminPage({ children }: { children: React.ReactNode }) {
 function ModulePage({ name, children, personal = false }: { name: string; children: JSX.Element; personal?: boolean }) {
   const { role, permissions } = useAuth();
   if (role === "admin") return children;
+  if (!permissions.includes(name) && (name === "skill-hub" || name === "tools")) {
+    const label = name === "skill-hub" ? "Skill 中心" : "分析工具";
+    return <EmptyState icon="skill" title={`当前账号尚未开通「${label}」`}
+      desc={`请联系管理员，在「用户管理」中为该账号勾选「${label}」并保存。`} />;
+  }
   if (!permissions.includes(name)) return <NotFound />;
   return personal ? <PersonalOps key={name} module={name}/> : children;
 }
@@ -174,6 +177,17 @@ function ModulePage({ name, children, personal = false }: { name: string; childr
 function StartPage() {
   const { role, permissions } = useAuth();
   return role === "admin" || permissions.includes("dashboard") ? <Home/> : <PersonalOps module="home"/>;
+}
+
+// Old bookmarks and search results link to the admin capability dashboard.
+// Only its skills tab has a user-facing equivalent.
+function CapabilityEntry() {
+  const { role } = useAuth();
+  const [params] = useSearchParams();
+  if (role === "admin" && (params.get("tab") !== "skills" || params.has("advanced")
+      || params.has("seg") || params.has("sub") || params.has("tool"))) return <Capabilities />;
+  if (params.get("tab") !== "skills") return <NotFound />;
+  return <ModulePage name="skill-hub"><Navigate to={`/skill-hub?${params}`} replace /></ModulePage>;
 }
 
 export default function App() {
@@ -234,14 +248,14 @@ export default function App() {
             <Route path="product-selection" element={<Navigate to="/" replace />} />
             <Route path="developer" element={<DeveloperApi />} />
             <Route path="tools" element={<Navigate to="/" replace />} />
-            <Route path="skill" element={<SkillStudio />}>
-              <Route index element={<StatsOverview />} />
-              <Route path="browse" element={<SkillBrowse />} />
-              <Route path="trash" element={<TrashList />} />
-              <Route path="settings" element={<SettingsPage />} />
-            </Route>
+            <Route path="skill" element={<Navigate to="/skill-hub" replace />} />
+            <Route path="skill/browse" element={<Navigate to="/skill-hub?seg=manage" replace />} />
+            <Route path="skill/trash" element={<Navigate to="/skill-hub?seg=manage&sub=trash" replace />} />
+            <Route path="skill/settings" element={<AdminPage><Navigate to="/capabilities?tab=skills&seg=manage&sub=settings" replace /></AdminPage>} />
             <Route path="listing" element={<Navigate to="/" replace />} />
             <Route path="freight" element={<FreightQuote />} />
+            <Route path="offsite-finder" element={<OffsiteFinder />} />
+            <Route path="product-dossier" element={<ProductDossier />} />
             <Route path="market" element={<Market />} />
             <Route path="keywords" element={<KeywordStrategy />} />
             <Route path="playbook" element={<Navigate to="/" replace />} />
@@ -251,9 +265,9 @@ export default function App() {
             <Route path="imagegen" element={<Navigate to="/" replace />} />
             <Route path="image-translate" element={<Navigate to="/" replace />} />
             <Route path="patent-lookup" element={<Navigate to="/" replace />} />
-            <Route path="idea-skill" element={<IdeaSkill />} />
-            <Route path="skill-tools" element={<SkillTools />} />
-            <Route path="skill-hub" element={<SkillHub />} />
+            <Route path="idea-skill" element={<AdminPage><IdeaSkill /></AdminPage>} />
+            <Route path="skill-tools" element={<ModulePage name="tools"><SkillTools /></ModulePage>} />
+            <Route path="skill-hub" element={<ModulePage name="skill-hub"><SkillHub /></ModulePage>} />
             <Route path="deep-analysis" element={<DeepAnalysis />} />
             <Route path="lingxing" element={<Navigate to="/" replace />} />
             <Route path="hub-settings" element={<AdminPage><HubSettings /></AdminPage>} />
@@ -266,7 +280,7 @@ export default function App() {
             <Route path="inbox" element={<ModulePage name="inbox"><Inbox /></ModulePage>} />
             <Route path="bi" element={<ModulePage name="bi"><BiPage /></ModulePage>} />
             <Route path="asin/:asin" element={<AdminPage><AsinDetail /></AdminPage>} />
-            <Route path="capabilities" element={<AdminPage><Capabilities /></AdminPage>} />
+            <Route path="capabilities" element={<CapabilityEntry />} />
             <Route path="approvals" element={<AdminPage><Approvals /></AdminPage>} />
             <Route path="manual" element={<UserManual />} />
             <Route path="connections" element={<PersonalConnections />} />

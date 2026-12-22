@@ -1,0 +1,25 @@
+.pc-page .cc-main{position:relative}
+.pc-actions{display:flex;gap:6px;position:absolute;z-index:3;right:16px;top:12px}
+.pc-actions button,.pc-history button,.pc-error button{border:none;cursor:pointer;display:inline-flex;align-items:center;gap:5px;padding:8px 12px;border-radius:10px;color:var(--t2);background:var(--panel,var(--bg));font:inherit;font-size:13px}
+.pc-actions button:hover,.pc-history button:hover,.pc-error button:hover{background:color-mix(in srgb,var(--accent,#3876fa) 10%,var(--bg));color:var(--t1)}
+.pc-history{margin:auto;max-height:72dvh;width:min(480px,94vw);border:1px solid var(--line,#dde3ed);border-radius:18px;padding:14px;background:var(--panel,var(--bg));color:var(--t1)}
+.pc-history::backdrop{background:#121c353f}
+.pc-history header{display:flex;align-items:center;justify-content:space-between;padding:2px 0 8px 12px}
+.pc-history .pc-run{display:block;text-align:left;width:100%;padding:11px}
+.pc-run span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--t1);margin-bottom:6px}
+.pc-run small{font-size:12px}
+.pc-error{color:var(--danger,#c63e42);font-size:14px;margin:10px auto;max-width:var(--cc-col)}
+.pc-round{overflow-wrap:anywhere;margin-bottom:24px;scroll-margin-top:62px}
+.pc-round .cc-user{margin-bottom:22px}
+.pc-page .cc-thread{padding-top:62px}
+.pc-page .cc-hero{padding-top:60px}
+@media(max-height:460px){.pc-page .cc-hero{justify-content:flex-start}}
+
+
+/* Answer column: center it and keep a readable measure instead of hugging the left edge.
+   The shell sets --cc-col; the reading column just needs to sit in the middle of it. */
+.pc-page .cc-thread-inner { margin: 0 auto; width: 100%; max-width: var(--cc-col); }
+.pc-round { padding-left: 0; padding-right: 0; }
+@media (min-width: 1024px) {
+  .pc-page .cc-thread { padding-left: 40px; padding-right: 40px; }
+}

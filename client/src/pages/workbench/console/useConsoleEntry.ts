@@ -51,12 +51,15 @@ export function useConsoleEntry(opts: {
     const sp = new URLSearchParams(location.search);
     const q = sp.get("q");
     const skill = sp.get("skill");
-    if (!q && !skill) return;
-    setComposer((c) => ({ ...c, ...(q ? { text: q } : {}), ...(skill ? { skill } : {}) }));
+    const operationSkill = sp.get("operationSkill");
+    const extension = sp.get("extension");
+    if (!q && !skill && !operationSkill && !extension) return;
+    setComposer((c) => ({ ...c, ...(q ? { text: q } : {}), ...(skill ? { skill } : {}),
+      ...(operationSkill ? { operationSkill, skill: "" } : {}),
+      ...(extension ? { extensions: [extension] } : {}) }));
     navigate("/console" + (sp.get("session") ? `?session=${encodeURIComponent(sp.get("session")!)}` : ""),
              { replace: true });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [embedded, location.search, navigate, setComposer]);
 
   // 打开哪条历史会话：页面模式看地址栏（左栏高亮、刷新、分享链接都靠它），
   // 嵌入模式听外壳传进来的 prop（悬浮球有自己的历史列表）。

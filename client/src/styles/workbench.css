@@ -3331,7 +3331,7 @@ button.ni{width:auto;align-self:stretch;background:transparent;border:none;borde
    两端均匀多出一些，deepseek 是两端均匀短出一些，只有我的是不对称的。"
    放在基础层而不是某套皮肤里：不对称是所有主题共同的毛病。静谧/琉璃把这个变量
    收到 720px（它们的长文阅读舒适区），其余主题用 880px。 */
-.cc-page{--cc-col:880px}
+.cc-page{--cc-col:1040px}
 .cc-thread{flex:1;min-height:0;overflow-y:auto;overflow-anchor:none;padding:16px 18px 8px;
   display:flex;flex-direction:column;align-items:center;gap:14px}
 /* width:100% 是必须的：align-items:center 会让 flex 子项退回内容宽度。 */

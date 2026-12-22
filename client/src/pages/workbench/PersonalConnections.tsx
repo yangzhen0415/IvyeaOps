@@ -24,8 +24,8 @@ const GROUPS: Group[] = [
     ["video_api_key", "DashScope API Key", "secret"],
   ] },
   { title: "Sorftime MCP", detail: "用于市场调研与分析工具的数据采集。连接地址由平台维护，填入自己的 Key 即可。", test: "sorftime", fields: [["sorftime_key", "Sorftime Key", "secret"]] },
-  { title: "SIF MCP", detail: "保存个人 SIF 凭证并验证 MCP 握手。当前分析工具的数据采集仍使用 Sorftime。", test: "sif", fields: [["sif_key", "SIF Key", "secret"]] },
-  { title: "其他凭证", detail: "供对应模块使用。保存不代表已验证接口权限；卖家精灵暂仅保存个人凭证。", fields: [
+  { title: "SIF MCP", detail: "保存个人 SIF 凭证并验证 MCP 握手，具体数据权限由服务商提供。", test: "sif", fields: [["sif_key", "SIF Key", "secret"]] },
+  { title: "其他凭证", detail: "卖家精灵和睿观可在任务台的扩展菜单中选择。保存凭证后仍需具备相应服务权限。", fields: [
     ["ruiguan_token", "睿观 Token", "secret"], ["sellersprite_key", "卖家精灵 Key", "secret"],
     ["deepseek_api_key", "DeepSeek 备用 Key", "secret"], ["openai_api_key", "OpenAI 视觉 Key", "secret"],
     ["apimart_key", "Apimart 备用图片 Key", "secret"],
@@ -105,7 +105,7 @@ export default function PersonalConnections() {
           <p>留空恢复默认地址。仅支持北京地域的百炼官方接口。</p>
         </details>
       </>}
-      <div className="connection-fields">{group.fields.map(([key, label, hint]) => <label key={key}><span>{label}</span>
+      <div className="connection-fields">{group.fields.map(([key, label, hint]) => <label key={key} id={group.fields[0][0] === key ? undefined : key}><span>{label}</span>
         {hint === "provider" ? <select value={draft[key] || ""} onChange={e => setDraft(old => ({ ...old, [key]: e.target.value }))}>
           <option value="">请选择</option>{["openai", "anthropic", "deepseek", "openrouter", "custom"].map(p => <option key={p}>{p}</option>)}
         </select> : <input disabled={busy === group.title} type={hint === "secret" ? "password" : "text"} autoComplete="off" value={draft[key] || ""}

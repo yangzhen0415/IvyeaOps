@@ -27,10 +27,11 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.core.errors import ServiceError
-from app.core.skill_paths import TRASH_DIR
+from app.core.skill_paths import TRASH_DIR, studio_subdir
 from app.services.skill_repo import (
     _is_under,
     _resolved_skills_root,
+    require_writable_name,
     validate_skill_name,
 )
 
@@ -55,7 +56,7 @@ class TrashEntry(BaseModel):
 
 
 def _resolved_trash_root() -> Path:
-    return TRASH_DIR.resolve()
+    return studio_subdir(TRASH_DIR).resolve()
 
 
 def _validate_trash_id(tid: str) -> None:
@@ -124,6 +125,7 @@ def _dir_stats(directory: Path) -> tuple[int, int]:
 
 def trash_skill(name: str) -> TrashEntry:
     """Move a skill into the trash and return the entry metadata."""
+    require_writable_name(name)
     src = _skill_dir(name)
     trash_root = _resolved_trash_root()
     trash_root.mkdir(parents=True, exist_ok=True)
@@ -193,7 +195,7 @@ def restore_from_trash(trash_id: str, target_name: str | None = None) -> str:
     name = target_name or sc.get("original_name")
     if not name:
         raise ServiceError(500, "trash entry missing original_name; pass target_name")
-    validate_skill_name(name)
+    require_writable_name(name, creating=True)
 
     root = _resolved_skills_root()
     target = (root / name).resolve()

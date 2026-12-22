@@ -39,7 +39,7 @@ from pathlib import Path
 from pydantic import BaseModel
 
 from app.core.errors import ServiceError
-from app.core.skill_paths import SNAPSHOTS_DIR
+from app.core.skill_paths import SNAPSHOTS_DIR, studio_subdir
 from app.services.skill_repo import (
     _is_under,
     _resolved_skills_root,
@@ -76,7 +76,7 @@ def _validate_snapshot_id(sid: str) -> None:
 
 
 def _resolved_snapshots_root() -> Path:
-    return SNAPSHOTS_DIR.resolve()
+    return studio_subdir(SNAPSHOTS_DIR).resolve()
 
 
 def _skill_snapshots_dir(name: str) -> Path:
