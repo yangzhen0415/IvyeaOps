@@ -90,11 +90,24 @@ def test_symlink_escape_is_rejected(sandbox_skills, tmp_path):
     outside = tmp_path / "outside.txt"
     outside.write_text("secret", encoding="utf-8")
     link = skill_dir / "escape.txt"
-    os.symlink(outside, link)
+    try:
+        os.symlink(outside, link)
+        relative = link.name
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # Windows without CreateSymbolicLink privilege can still redirect a
+        # directory via a junction. Exercise the same resolved-path check.
+        import _winapi
+        target = tmp_path / "redirected"
+        target.mkdir()
+        outside.rename(target / outside.name)
+        _winapi.CreateJunction(str(target), str(link))
+        relative = f"{link.name}/{outside.name}"
 
     # Resolving through the symlink must detect the escape.
     with pytest.raises(ServiceError) as e:
-        sr._safe_path("dogfood", "escape.txt")
+        sr._safe_path("dogfood", relative)
     assert e.value.status_code == 403
 
 

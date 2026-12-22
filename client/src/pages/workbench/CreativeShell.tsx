@@ -6,7 +6,6 @@ import "./CreativeShell.css";
 const groups = [
   {title:"图片工具",items:[
     {to:"/ai-tools?category=AI图片",label:"AI 图片",icon:Image,id:"images"},
-    {to:"/amazon-image-studio",label:"亚马逊图片工作台",icon:Images,id:"amazon"},
   ]},
   {title:"视频制作模板",items:[
     {to:"/video-templates",label:"全部视频模板",icon:Video,id:"templates"},
@@ -17,6 +16,7 @@ const groups = [
   ]},
   {title:"项目与配置",items:[
     {to:"/product-content",label:"商品内容项目",icon:Layers3,id:"product"},
+    {to:"/amazon-image-studio",label:"亚马逊图片工作台",icon:Images,id:"amazon"},
     {to:"/connections",label:"模型与连接",icon:SlidersHorizontal,id:"connections"},
     {to:"/manual",label:"用户手册",icon:BookOpen,id:"manual"},
   ]},

@@ -65,6 +65,7 @@ def client(tmp_path: Path, monkeypatch):
     # Override auth.
     from app.core import security as sec_mod
     main_mod.app.dependency_overrides[sec_mod.require_user] = lambda: "tester"
+    main_mod.app.dependency_overrides[sec_mod.require_user_info] = lambda: {"id": "admin", "role": "admin"}
 
     with TestClient(main_mod.app) as c:
         yield c
