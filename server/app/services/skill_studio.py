@@ -261,7 +261,8 @@ def get_stats() -> StatsResponse:
     )
 
 
-def list_skills_route(q: str | None = None, category: str | None = None, limit: int = 500) -> ListResponse:
+def list_skills_route(q: str | None = None, category: str | None = None, limit: int = 2000,
+                      offset: int = 0) -> ListResponse:
     """List skills, optionally filtered. Ordering: most recently edited first."""
     metas = skill_repo.list_skills()
 
@@ -273,12 +274,12 @@ def list_skills_route(q: str | None = None, category: str | None = None, limit: 
     if category:
         metas = [m for m in metas if (m.category or "") == category]
 
-    return ListResponse(skills=metas[:limit], total=len(metas))
+    return ListResponse(skills=metas[offset:offset + limit], total=len(metas))
 
 
 def get_skill_file(name: str, path: str) -> FileContentResponse:
     """Read a file inside a skill. Binary files return a placeholder body."""
-    target = skill_repo._safe_path(name, path)
+    target = skill_repo._safe_path(name, path, read_only=True)
     if not target.is_file():
         raise ServiceError(404, f"file not found: {path}")
 
@@ -428,6 +429,27 @@ def import_github_route(body: git_import.GitHubImportRequest, user: str) -> git_
         },
     )
     return result
+
+
+def import_local(filename: str, data: bytes, target_name: str | None, user: str) -> dict:
+    """Use the skill name, never the untrusted upload filename, for the destination."""
+    if not filename.lower().endswith(".md") or b"\x00" in data:
+        raise ServiceError(400, "请选择 UTF-8 编码的 SKILL.md 文件")
+    if len(data) > skill_repo._MAX_WRITE_BYTES:
+        raise ServiceError(413, "SKILL.md 超过 2 MB")
+    try:
+        text = data.decode("utf-8-sig").replace("\r\n", "\n")
+    except UnicodeDecodeError:
+        raise ServiceError(400, "SKILL.md 需要使用 UTF-8 编码")
+    frontmatter, content = skill_repo._parse_skill_md(text)
+    if not content.strip():
+        raise ServiceError(400, "SKILL.md 正文不能为空")
+    name = (target_name or "").strip() or str(frontmatter.get("name") or "").strip()
+    if not name:
+        raise ServiceError(400, "请填写目标名称或在 SKILL.md 头部指定 name")
+    meta = skill_repo.create_skill(name, body=content, frontmatter_extras=frontmatter)
+    studio_audit.record("import.local", actor=user, skill_name=meta.name)
+    return {"imported_name": meta.name}
 
 
 def restore_trash_route(trash_id: str, user: str, body: TrashRestoreBody | None = None) -> OkResponse:

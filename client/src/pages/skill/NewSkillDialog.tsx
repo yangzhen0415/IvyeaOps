@@ -1,6 +1,5 @@
 import Icon from "../../components/Icon";
 import { useState } from "react";
-import { useNavigate } from "react-router-dom";
 import Modal from "./Modal";
 import { createSkill } from "../../api/skill";
 import { errText } from "../../lib/errText";
@@ -12,10 +11,10 @@ const NAME_RE =
 
 export type NewSkillDialogProps = {
   onClose: () => void;
+  onCreated: (name: string) => void;
 };
 
-export default function NewSkillDialog({ onClose }: NewSkillDialogProps) {
-  const navigate = useNavigate();
+export default function NewSkillDialog({ onClose, onCreated }: NewSkillDialogProps) {
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
   const [body, setBody] = useState("");
@@ -33,13 +32,12 @@ export default function NewSkillDialog({ onClose }: NewSkillDialogProps) {
     }
     setSubmitting(true);
     try {
-      await createSkill({
+      const created = await createSkill({
         name,
         description: description.trim() || undefined,
         body: body || undefined,
       });
-      onClose();
-      navigate(`/capabilities?tab=skills&seg=manage&name=${encodeURIComponent(name)}`);
+      onCreated(created.name);
     } catch (e: any) {
       setErr(errText(e, "创建失败"));
     } finally {

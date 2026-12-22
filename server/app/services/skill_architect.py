@@ -32,7 +32,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from app.core.skill_paths import STUDIO_ROOT
+from app.core.skill_paths import STUDIO_ROOT, personal_data_root, studio_subdir
 from app.services import ai_synthesis_service, skill_repo
 
 logger = logging.getLogger("ivyea.services.skill_architect")
@@ -52,7 +52,7 @@ def _detect_capabilities() -> dict[str, bool]:
     return {
         "text_llm": has_text_provider(),
         "vision_llm": has_vision_capability(),
-        "mcp_hermes": bool(_find_bin("hermes")),
+        "mcp_hermes": personal_data_root() is None and bool(_find_bin("hermes")),
     }
 
 
@@ -274,7 +274,7 @@ inputs 的 name 必须是合法标识符；type 取值范围：text,textarea,num
 
 
 def _prompts_dir() -> Path:
-    return STUDIO_ROOT / "architect"
+    return studio_subdir(STUDIO_ROOT / "architect")
 
 
 def _load_prompt(stage: str) -> str:

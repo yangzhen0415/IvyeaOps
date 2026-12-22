@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from app.core.skill_paths import STUDIO_ROOT
+from app.core.skill_paths import STUDIO_ROOT, studio_subdir
 
 _MAX_PER_SKILL = 50
 _PREVIEW_CHARS = 240
@@ -25,7 +25,7 @@ _SAFE_RE = re.compile(r"[^a-zA-Z0-9_-]+")
 
 
 def _runs_root() -> Path:
-    return STUDIO_ROOT / "runs"
+    return studio_subdir(STUDIO_ROOT / "runs")
 
 
 def _skill_dir(skill_name: str) -> Path:

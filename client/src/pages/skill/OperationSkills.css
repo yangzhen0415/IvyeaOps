@@ -1,0 +1,221 @@
+.osh-page { color: var(--x-ink); min-width: 0; }
+.osh-page .osh-menu {
+  position: absolute;
+  z-index: 10;
+  top: calc(100% + 6px);
+  right: 0;
+  width: 184px;
+  display: grid;
+  padding: 6px;
+  background: var(--x-card);
+  border-radius: 12px;
+  border: 1px solid var(--x-line);
+  box-shadow: var(--x-shadow-pop);
+}
+.osh-menu :is(a,button), .osh-back {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px;
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--x-ink);
+  text-decoration: none;
+  border: 0;
+  border-radius: 7px;
+  cursor: pointer;
+  background: none;
+}
+.osh-menu svg { width: 16px; height: 16px; color: var(--x-ink-2); }
+.osh-menu :is(a,button):hover, .osh-back:hover { background: var(--x-wash); }
+.osh-back { width: fit-content; margin-bottom: 12px; }
+
+.osh-library {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 18px;
+  margin: 0 auto;
+  max-width: 1620px;
+  padding: 6px 0 32px;
+}
+.osh-toolbar, .osh-filters, .osh-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.osh-toolbar .dsx-seg button { min-height: 32px; }
+.osh-search {
+  position: relative;
+  color: var(--x-ink-2);
+  width: min(100%, 310px);
+}
+.osh-search svg {
+  position: absolute;
+  left: 12px;
+  top: calc(50% - 8px);
+  pointer-events: none;
+}
+.osh-search input {
+  width: 100%;
+  height: 38px;
+  background: var(--x-card);
+  border: 1px solid var(--x-line-2);
+  border-radius: 10px;
+  padding: 0 12px 0 36px;
+  font: inherit;
+  font-size: 14px;
+  color: var(--x-ink);
+}
+.osh-filters button, .osh-title {
+  font: inherit;
+  color: inherit;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  padding: 0;
+}
+.osh-search input:focus-visible, .osh-library :is(button,a):focus-visible {
+  outline: 2px solid var(--x-brand-line);
+  outline-offset: 2px;
+}
+.osh-filters { justify-content: flex-start; gap: 6px; color: var(--x-ink-2); }
+.osh-filters button {
+  padding: 7px 12px;
+  border-radius: var(--x-r-ctl);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.osh-filters button:hover { color: var(--x-ink); background: var(--x-hover); }
+.osh-filters button[aria-pressed="true"] {
+  background: var(--x-brand-soft);
+  color: color-mix(in srgb, var(--x-brand) 48%, var(--x-ink));
+  font-weight: 600;
+}
+.osh-filters span { margin-left: auto; font-size: 13px; line-height: 2; }
+.osh-filters kbd {
+  border: 1px solid var(--x-line-2);
+  border-bottom-width: 2px;
+  background: var(--x-card);
+  padding: 1px 6px;
+  border-radius: 5px;
+  color: var(--x-ink);
+}
+.osh-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 282px), 1fr));
+  gap: 16px;
+}
+.osh-card {
+  position: relative;
+  background: var(--x-card);
+  border-radius: 16px;
+  border: 1px solid var(--x-line);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 3%);
+  padding: 19px;
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  min-width: 0;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.osh-card:is(:hover,:focus-within) { border-color: var(--x-brand-line); box-shadow: var(--x-shadow); }
+.osh-card h2 {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  font-size: 16px;
+  line-height: 1.45;
+  font-weight: 600;
+  margin: 0;
+  color: var(--x-ink);
+}
+.osh-symbol {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  border-radius: 10px;
+  background: var(--x-brand-soft);
+  color: color-mix(in srgb, var(--x-brand) 75%, var(--x-ink));
+}
+.osh-card .osh-title {
+  text-align: left;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.osh-title::after { content: ""; position: absolute; inset: 0; border-radius: 16px; }
+.osh-card p {
+  margin: 0;
+  color: var(--x-ink-2);
+  font-size: 14px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.osh-foot { margin-top: auto; padding-top: 3px; flex-wrap: nowrap; min-height: 30px; }
+.osh-foot span {
+  color: var(--x-ink-2);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.osh-foot .osh-read { display: inline-flex; align-items: center; gap: 4px; flex: none; }
+.osh-card .osh-use {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  border-radius: 8px;
+  padding: 7px 9px;
+  color: var(--x-ink);
+  background: var(--x-wash);
+  font-size: 13px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.osh-card .osh-use:hover { background: var(--x-brand-soft); }
+.osh-dialog {
+  width: min(1100px, 96vw);
+  max-width: 96vw;
+  max-height: 94dvh;
+  margin: auto;
+  padding: 0;
+  border: 0;
+  border-radius: 16px;
+  background: var(--x-card);
+  color: var(--x-ink);
+  box-shadow: var(--x-shadow-pop);
+  overscroll-behavior: contain;
+}
+.osh-dialog::backdrop { background: rgb(18 26 38 / 32%); }
+.osh-dialog .sks-editor { overflow: hidden; }
+.osh-library > nav { justify-content: center; }
+@media (max-width: 900px) {
+  .osh-page .dsx-head-main { flex-basis: auto; }
+  .osh-page .dsx-head-end { margin-left: auto; }
+  .osh-page .dsx-pop-wrap { z-index: 3; }
+  .osh-card .osh-use { min-height: 38px; }
+}
+@media (max-width: 700px) {
+  .osh-library { gap: 13px; }
+  .osh-grid { gap: 12px; }
+  .osh-filters { gap: 4px; }
+  .osh-filters button { padding: 8px; font-size: 13px; }
+  .osh-filters span { flex: 1 0 100%; }
+  .osh-library .osh-search { width: 100%; flex: 1 0 100%; }
+  .osh-card { padding: 16px; gap: 10px; }
+}

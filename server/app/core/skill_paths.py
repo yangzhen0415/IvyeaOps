@@ -94,6 +94,23 @@ def _bundled_skills_root() -> Path:
 BUNDLED_SKILLS: Path = _bundled_skills_root().resolve()
 
 
+def personal_data_root() -> Path | None:
+    """Admin/background tasks retain the existing library. Never seed private roots."""
+    from app.core.security import current_user
+
+    user = current_user.get()
+    if not user or user.get("role") == "admin":
+        return None
+    # Use only a server-resolved numeric ID, never a name or path supplied by the client.
+    return settings.data_dir / "users" / str(int(user["id"]))
+
+
+def studio_subdir(default: Path) -> Path:
+    """Keep private snapshots, trash and run history separate from all skill scans."""
+    personal = personal_data_root()
+    return personal / "skill-studio" / default.name if personal else default
+
+
 def seed_bundled_skills() -> int:
     """Copy repo-bundled skills into SKILLS_ROOT, never overwriting an existing
     skill. Returns how many were newly seeded. Runs on every startup (cheap +

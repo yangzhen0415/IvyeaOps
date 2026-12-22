@@ -133,9 +133,23 @@ export async function getStats(): Promise<SkillStats> {
 export async function listSkills(params?: {
   q?: string;
   category?: string;
+  offset?: number;
+  limit?: number;
 }): Promise<SkillListResponse> {
   const { data } = await api.get<SkillListResponse>("/skill/list", { params });
   return data;
+}
+
+// Keep the full, permission-filtered metadata index for instant cross-page search.
+// Content and attachments are still loaded only for the selected skill.
+export async function listSkillIndex(): Promise<SkillMeta[]> {
+  const rows: SkillMeta[] = [];
+  let page: SkillListResponse;
+  do {
+    page = await listSkills({ offset: rows.length, limit: 2000 });
+    rows.push(...page.skills);
+  } while (page.skills.length > 0 && rows.length < page.total);
+  return rows;
 }
 
 export async function getSkill(name: string): Promise<SkillDetail> {
@@ -253,7 +267,15 @@ export async function importFromGitHub(input: {
   subdir?: string;
   target_name?: string;
 }): Promise<GitHubImportResult> {
-  const { data } = await api.post<GitHubImportResult>("/skill/import/github", input);
+  const { data } = await api.post<GitHubImportResult>("/skill/import/github", input, {timeout: 120000});
+  return data;
+}
+
+export async function importLocalSkill(file: File, targetName?: string) {
+  const body = new FormData();
+  body.append("file", file);
+  if (targetName) body.append("target_name", targetName);
+  const { data } = await api.post<{ imported_name: string }>("/skill/import/local", body);
   return data;
 }
 

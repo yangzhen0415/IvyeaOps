@@ -13,6 +13,7 @@ export interface SkillToolMeta {
   inputs: SkillInput[];
   has_execution: boolean;
   pinned?: boolean;
+  editable?: boolean;
   // Tool Spec (from the frontmatter `tool:` block; absent on legacy skills)
   kind?: string | null;          // report | transform | lookup | workflow
   runtime?: string | null;       // llm-only | mcp

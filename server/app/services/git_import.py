@@ -44,7 +44,7 @@ from app.core.errors import ServiceError
 from app.services.skill_repo import (
     _is_under,
     _resolved_skills_root,
-    validate_skill_name,
+    require_writable_name,
 )
 from app.services import snapshot as snapshot_svc
 
@@ -63,7 +63,7 @@ _DOWNLOAD_TIMEOUT_SECONDS = 30
 _OWNER_REPO_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$")
 _BRANCH_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 # Subdir inside the repo; may be empty. Forward slashes only, no ..
-_SUBDIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+_SUBDIR_RE = re.compile(r"^[\w.][\w. /-]{0,399}$")
 
 
 # ---------------------------------------------------------------------------
@@ -73,7 +73,7 @@ _SUBDIR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
 
 class GitHubImportRequest(BaseModel):
     repo: str             # "owner/repo" or full https URL (we normalize)
-    branch: str = "main"
+    branch: str = "HEAD"
     subdir: str | None = None
     target_name: str | None = None
 
@@ -151,7 +151,7 @@ def _default_fetcher(url: str) -> bytes:
     buf = bytearray()
     with httpx.stream(
         "GET", url,
-        follow_redirects=True,
+        follow_redirects=False,
         timeout=_DOWNLOAD_TIMEOUT_SECONDS,
     ) as r:
         if r.status_code != 200:
@@ -191,7 +191,7 @@ def _safe_extract(tar_bytes: bytes, dest: Path) -> int:
         raise ServiceError(400, f"not a valid tar.gz: {e}") from e
 
     with tf:
-        for member in tf.getmembers():
+        for member in tf:
             name = member.name
 
             # Reject absolute paths and path traversal.
@@ -314,11 +314,11 @@ def import_from_github(
 ) -> GitHubImportResult:
     """Import a skill from a public GitHub repository. See module docstring."""
     parsed = _parse_repo(req.repo)
-    branch = _validate_branch(req.branch)
+    branch = _validate_branch(req.branch.strip() or "HEAD")
     subdir = _validate_subdir(req.subdir)
 
     target_name = req.target_name or _default_target_name(parsed, subdir)
-    validate_skill_name(target_name)
+    require_writable_name(target_name, creating=True)
 
     skills_root = _resolved_skills_root()
     target_dir = (skills_root / target_name).resolve()
@@ -329,13 +329,14 @@ def import_from_github(
             409, f"skill '{target_name}' already exists; pick another target_name"
         )
 
-    source_url = (
-        f"https://github.com/{parsed.owner}/{parsed.repo}"
-        f"/archive/refs/heads/{branch}.tar.gz"
-    )
+    ref = "HEAD" if branch == "HEAD" else f"refs/heads/{branch}"
+    source_url = f"https://codeload.github.com/{parsed.owner}/{parsed.repo}/tar.gz/{ref}"
 
     # Download
-    tar_bytes = (fetcher or _default_fetcher)(source_url)
+    try:
+        tar_bytes = (fetcher or _default_fetcher)(source_url)
+    except httpx.HTTPError as exc:
+        raise ServiceError(502, "无法下载 GitHub 仓库，请检查网络连接或改为上传 SKILL.md") from exc
 
     # Extract into an isolated tmp dir, validate, then atomic-rename.
     with tempfile.TemporaryDirectory(prefix="skill-import-") as tmp:

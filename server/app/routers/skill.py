@@ -11,9 +11,9 @@ shaping only.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Query
-from app.core.security import require_user
-from app.services import skill_repo
+from fastapi import APIRouter, Depends, Form, Query, UploadFile
+from app.core.security import connection_owner, require_admin, require_user
+from app.services import skill_repo, operation_skills
 from app.services import agent_skills
 from app.services import snapshot as snapshot_svc
 from app.services import git_import
@@ -50,7 +50,8 @@ from app.services.skill_studio import (
 
 from app.services import skill_studio as _svc
 
-router = APIRouter(dependencies=[Depends(require_user)])
+router = APIRouter(dependencies=[Depends(connection_owner)])
+admin_router = APIRouter(dependencies=[Depends(require_admin)])
 
 
 # ---------------------------------------------------------------------------
@@ -69,14 +70,20 @@ def get_stats() -> StatsResponse:
 # ---------------------------------------------------------------------------
 
 
+@router.get("/operations")
+def operation_catalog():
+    return operation_skills.catalog()
+
+
 @router.get("/list", response_model=ListResponse)
 def list_skills_route(
     q: str | None = Query(None, description="filter by name substring (case-insensitive)"),
     category: str | None = Query(None, description="exact category match"),
-    limit: int = Query(500, ge=1, le=2000),
+    limit: int = Query(2000, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
 ) -> ListResponse:
     """List skills, optionally filtered. Ordering: most recently edited first."""
-    return _svc.list_skills_route(q=q, category=category, limit=limit)
+    return _svc.list_skills_route(q=q, category=category, limit=limit, offset=offset)
 
 
 # ---------------------------------------------------------------------------
@@ -229,6 +236,16 @@ def import_github_route(
     return _svc.import_github_route(body=body, user=user)
 
 
+@router.post("/import/local", status_code=201)
+def import_local_route(
+    file: UploadFile,
+    target_name: str | None = Form(None),
+    user: str = Depends(require_user),
+) -> dict:
+    return _svc.import_local(file.filename or "", file.file.read(skill_repo._MAX_WRITE_BYTES + 1),
+                             target_name, user)
+
+
 @router.get("/trash", response_model=list[trash_svc.TrashEntry])
 def list_trash_route() -> list[trash_svc.TrashEntry]:
     return trash_svc.list_trash()
@@ -256,19 +273,19 @@ def delete_trash_route(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/audit", response_model=list[dict])
+@admin_router.get("/audit", response_model=list[dict])
 def audit_tail_route(
     limit: int = Query(100, ge=1, le=500),
 ) -> list[dict]:
     return studio_audit.tail(limit=limit)
 
 
-@router.get("/settings", response_model=dict)
+@admin_router.get("/settings", response_model=dict)
 def get_settings_route() -> dict:
     return _load_settings()
 
 
-@router.put("/settings", response_model=dict)
+@admin_router.put("/settings", response_model=dict)
 def put_settings_route(
     body: UpdateSettingsBody,
     user: str = Depends(require_user),
@@ -303,7 +320,7 @@ async def architect_oneshot(body: ArchitectOneshotBody) -> ArchitectGeneratedRes
     return await _svc.architect_oneshot(body=body)
 
 
-@router.get("/architect/prompts", response_model=dict)
+@admin_router.get("/architect/prompts", response_model=dict)
 def architect_prompts() -> dict:
     """Return the editable stage prompts (seeding defaults on first access)."""
     return _svc.architect_prompts()
@@ -314,13 +331,13 @@ def architect_prompts() -> dict:
 # ---------------------------------------------------------------------------
 
 
-@router.get("/agent-sync", response_model=dict)
+@admin_router.get("/agent-sync", response_model=dict)
 def agent_skills_status() -> dict:
     """技能库有没有挂给 IvyeaAgent（挂上的技能任务台才能自动匹配到）。"""
     return agent_skills.status()
 
 
-@router.post("/agent-sync", response_model=dict)
+@admin_router.post("/agent-sync", response_model=dict)
 def agent_skills_register(user: str = Depends(require_user)) -> dict:
     """重新把技能库挂给 IvyeaAgent。
 
@@ -328,3 +345,6 @@ def agent_skills_register(user: str = Depends(require_user)) -> dict:
     "手工动过 agent 的 settings.json"之后重新挂上用的，幂等。
     """
     return _svc.agent_skills_register(user=user)
+
+
+router.include_router(admin_router)

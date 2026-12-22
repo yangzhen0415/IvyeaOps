@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Depends
 from fastapi.responses import StreamingResponse
-from app.core.security import require_user
+from app.core.security import connection_owner, require_user
 from app.services.skill_tools import (
     SkillToolMeta,
     SkillToolListResponse,
@@ -20,7 +20,7 @@ from app.services.skill_tools import (
 from app.routers._sse import encode, streaming_response
 from app.services import skill_tools as _svc
 
-router = APIRouter(dependencies=[Depends(require_user)])
+router = APIRouter(dependencies=[Depends(connection_owner)])
 
 
 # ── Endpoints ─────────────────────────────────────────────────────────────

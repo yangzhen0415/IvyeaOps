@@ -1,7 +1,8 @@
 import Icon from "../../components/Icon";
 import { useCallback, useEffect, useMemo, useRef, useState, Suspense } from "react";
 import { lazyRetry } from "../../lib/lazyRetry";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
+import { useAuth } from "../../App";
 import {
   getSkill,
   readFile,
@@ -85,6 +86,8 @@ function assembleSkillMd(detail: SkillDetail, body: string): string {
 }
 
 export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorProps) {
+  const { role, permissions } = useAuth();
+  const admin = role === "admin";
   const [params, setParams] = useSearchParams();
   const activePath = params.get("file") ?? "SKILL.md";
   const [confirmingDelete, setConfirmingDelete] = useState(false);
@@ -99,6 +102,16 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
   const [loadingFile, setLoadingFile] = useState(false);
   const [fileErr, setFileErr] = useState<string | null>(null);
   const [isBinary, setIsBinary] = useState(false);
+  const [copyState, setCopyState] = useState("");
+  useEffect(() => { setCopyState(""); }, [name, activePath, fileContent]);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(fileContent);
+      setCopyState("已复制");
+    } catch {
+      setCopyState("请手动选择复制");
+    }
+  };
 
   const readOnly = detail ? !detail.editable : true;
 
@@ -243,12 +256,12 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
           {detail.pinned && <span className="sks-badge">PINNED</span>}
         </span>
         <div className="sks-head-right">
-          {mode === "edit" && (
+          {mode === "edit" && !readOnly && (
             <span className={"sks-save-status " + statusTone(autoSave.status)}>
               {statusLabel(autoSave.status, autoSave.error, autoSave.lastSavedAt)}
             </span>
           )}
-          {mode === "edit" ? (
+          {admin && (mode === "edit" ? (
             <button
               className="tbtn"
               onClick={async () => { await autoSave.flush(); setMode("snapshots"); }}
@@ -258,8 +271,16 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
             </button>
           ) : (
             <button className="tbtn" onClick={() => setMode("edit")} title="返回编辑">编辑</button>
+          ))}
+          {mode === "edit" && !loadingFile && !fileErr && !isBinary && (
+            <button className="tbtn" onClick={copy} disabled={!fileContent} aria-live="polite">
+              {copyState || "复制内容"}
+            </button>
           )}
-          {mode === "edit" && (
+          {mode === "edit" && (admin || permissions.includes("tools")) && (
+            <Link className="tbtn" to={`/skill-tools?tool=${encodeURIComponent(name)}`}>打开运行页</Link>
+          )}
+          {mode === "edit" && !readOnly && (
             <>
               <button className="tbtn" onClick={() => autoSave.flush()} disabled={readOnly} title="Ctrl+S">保存</button>
               <button
@@ -297,7 +318,7 @@ export default function SkillEditor({ name, onClose, onDeleted }: SkillEditorPro
 
       {readOnly && (
         <div className="sks-notice">
-          这是 {detail.source || "系统"} skill，只读不可编辑。
+          内置技能为只读，可复制内容后新建个人版本。
         </div>
       )}
 

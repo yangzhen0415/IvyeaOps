@@ -32,6 +32,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from datetime import datetime
+from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
 
@@ -39,6 +40,7 @@ import yaml
 from pydantic import BaseModel
 
 from app.core.errors import ServiceError
+from app.core import skill_paths
 from app.core.skill_paths import SKILLS_ROOT
 
 
@@ -83,14 +85,32 @@ def validate_skill_name(name: str) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def _resolved_skills_root() -> Path:
-    """Resolve once per call; env overrides in tests need this fresh."""
-    return SKILLS_ROOT.resolve()
+    """The writable library only. Never use the admin library as a fallback."""
+    personal = skill_paths.personal_data_root()
+    return (personal / "skills" if personal else SKILLS_ROOT).resolve()
 
 
-def _safe_skill_dir(name: str) -> Path:
-    """Resolve and return the skill directory, raising if missing or escaped."""
+def _is_bundled(name: str) -> bool:
+    return (skill_paths.personal_data_root() is not None
+            and (skill_paths.BUNDLED_SKILLS / name / "SKILL.md").is_file())
+
+
+def require_writable_name(name: str, *, creating: bool = False) -> None:
     validate_skill_name(name)
-    root = _resolved_skills_root()
+    if _is_bundled(name):
+        if creating:
+            raise ServiceError(409, "与内置技能同名，请更换目标名称")
+        raise ServiceError(403, "内置技能只读，请另存为个人技能")
+
+
+def _safe_skill_dir(name: str, *, read_only: bool = False) -> Path:
+    """Only explicit reads can resolve to the immutable bundled library."""
+    validate_skill_name(name)
+    if read_only and _is_bundled(name):
+        root = skill_paths.BUNDLED_SKILLS
+    else:
+        require_writable_name(name)
+        root = _resolved_skills_root()
     candidate = (root / name).resolve()
     if not _is_under(candidate, root):
         raise ServiceError(403, "skill path escape detected")
@@ -99,12 +119,12 @@ def _safe_skill_dir(name: str) -> Path:
     return candidate
 
 
-def _safe_path(name: str, rel_path: str | None) -> Path:
+def _safe_path(name: str, rel_path: str | None, *, read_only: bool = False) -> Path:
     """Resolve a safe (skill_name, rel_path) pair.
 
     If rel_path is None/empty, returns the skill directory itself.
     """
-    skill_dir = _safe_skill_dir(name)
+    skill_dir = _safe_skill_dir(name, read_only=read_only)
     if not rel_path:
         return skill_dir
 
@@ -182,7 +202,7 @@ def _parse_skill_md(text: str) -> tuple[dict, str]:
         fm = yaml.safe_load(m.group(1)) or {}
         if not isinstance(fm, dict):
             fm = {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError, RecursionError):
         fm = {}
     return fm, m.group(2)
 
@@ -251,6 +271,25 @@ def _is_binary_file(path: Path) -> bool:
 
 
 def _meta_from_candidate(cand: _SkillCandidate) -> SkillMeta:
+    # A large installed collection is queried on every sidebar visit. Avoid
+    # reparsing hundreds of unchanged YAML headers and rescanning attachments.
+    try:
+        st = cand.skill_md.stat()
+        return _cached_meta(cand, st.st_mtime_ns, st.st_size, cand.dir.stat().st_mtime_ns)
+    except OSError:
+        return _read_meta(cand)
+
+
+@lru_cache(maxsize=4096)
+def _cached_meta(cand: _SkillCandidate, mtime_ns: int, size: int, dir_mtime_ns: int) -> SkillMeta:
+    return _read_meta(cand)
+
+
+def _optional_text(value) -> str | None:
+    return value.strip() or None if isinstance(value, str) else None
+
+
+def _read_meta(cand: _SkillCandidate) -> SkillMeta:
     try:
         text = cand.skill_md.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError):
@@ -259,7 +298,7 @@ def _meta_from_candidate(cand: _SkillCandidate) -> SkillMeta:
     size, count = _dir_stats(cand.dir)
 
     # Category: frontmatter wins; otherwise derive from parent path segments.
-    category = fm.get("category")
+    category = _optional_text(fm.get("category"))
     if not category:
         segs = cand.name.split("/")
         category = "/".join(segs[:-1]) if len(segs) > 1 else None
@@ -272,10 +311,10 @@ def _meta_from_candidate(cand: _SkillCandidate) -> SkillMeta:
     return SkillMeta(
         name=cand.name,
         category=category,
-        description=(fm.get("description") or "").strip() or None,
-        description_zh=(fm.get("description_zh") or "").strip() or None,
+        description=_optional_text(fm.get("description")),
+        description_zh=_optional_text(fm.get("description_zh")),
         pinned=bool(fm.get("pinned", False)),
-        editable=True,  # MVP: everything under SKILLS_ROOT is editable
+        editable=True,
         source="user",
         updated_at=mtime,
         size_bytes=size,
@@ -289,21 +328,30 @@ def _meta_from_candidate(cand: _SkillCandidate) -> SkillMeta:
 
 
 def list_skills() -> list[SkillMeta]:
-    """Return every skill under SKILLS_ROOT, excluding hidden paths."""
+    """Return writable skills plus read-only bundled copies for non-admins."""
     root = _resolved_skills_root()
     metas: list[SkillMeta] = []
+    reserved = set()
+    if skill_paths.personal_data_root() is not None:
+        for cand in _iter_skill_candidates(skill_paths.BUNDLED_SKILLS):
+            reserved.add(cand.name)
+            metas.append(_meta_from_candidate(cand).model_copy(
+                update={"editable": False, "source": "system"}
+            ))
     for cand in _iter_skill_candidates(root):
-        metas.append(_meta_from_candidate(cand))
+        if cand.name not in reserved:
+            metas.append(_meta_from_candidate(cand))
     # Stable sort: recently edited first, ties broken by name.
     metas.sort(key=lambda m: (-m.updated_at.timestamp(), m.name))
     return metas
 
 
-def get_skill(name: str) -> SkillDetail:
+def get_skill(name: str, *, include_files: bool = True) -> SkillDetail:
     """Load full skill detail (metadata + SKILL.md body + linked files)."""
-    skill_dir = _safe_skill_dir(name)
+    skill_dir = _safe_skill_dir(name, read_only=True)
+    bundled = _is_bundled(name)
     skill_md = skill_dir / "SKILL.md"
-    if not skill_md.is_file():
+    if not skill_md.is_file() or skill_md.is_symlink():
         raise ServiceError(404, f"SKILL.md missing in {name}")
 
     try:
@@ -311,10 +359,10 @@ def get_skill(name: str) -> SkillDetail:
     except (OSError, UnicodeDecodeError) as e:
         raise ServiceError(500, f"failed to read SKILL.md: {e}") from e
     fm, body = _parse_skill_md(text)
-    size, count = _dir_stats(skill_dir)
+    size, count = _dir_stats(skill_dir) if include_files else (0, 0)
 
     segs = name.split("/")
-    category = fm.get("category") or ("/".join(segs[:-1]) if len(segs) > 1 else None)
+    category = _optional_text(fm.get("category")) or ("/".join(segs[:-1]) if len(segs) > 1 else None)
 
     try:
         mtime = datetime.fromtimestamp(skill_md.stat().st_mtime)
@@ -323,7 +371,7 @@ def get_skill(name: str) -> SkillDetail:
 
     # Enumerate linked files from the conventional sub-dirs.
     linked: list[FileEntry] = []
-    for sub in ("references", "templates", "scripts", "assets"):
+    for sub in ("references", "templates", "scripts", "assets") if include_files else ():
         sub_dir = skill_dir / sub
         if not sub_dir.is_dir():
             continue
@@ -346,11 +394,11 @@ def get_skill(name: str) -> SkillDetail:
     return SkillDetail(
         name=name,
         category=category,
-        description=(fm.get("description") or "").strip() or None,
-        description_zh=(fm.get("description_zh") or "").strip() or None,
+        description=_optional_text(fm.get("description")),
+        description_zh=_optional_text(fm.get("description_zh")),
         pinned=bool(fm.get("pinned", False)),
-        editable=True,
-        source="user",
+        editable=not bundled,
+        source="system" if bundled else "user",
         updated_at=mtime,
         size_bytes=size,
         file_count=count,
@@ -390,7 +438,7 @@ def create_skill(
     frontmatter_extras: dict | None = None,
 ) -> SkillMeta:
     """Create a new skill dir containing a minimal SKILL.md. Fails if exists."""
-    validate_skill_name(name)
+    require_writable_name(name, creating=True)
     root = _resolved_skills_root()
     target = (root / name).resolve()
     if not _is_under(target, root):
@@ -409,11 +457,15 @@ def create_skill(
                 continue
             fm[k] = v
 
+    data = _serialize_skill_md(fm, body).encode("utf-8")
+    if len(data) > _MAX_WRITE_BYTES:
+        raise ServiceError(413, "SKILL.md 超过 2 MB")
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.mkdir()
-    (target / "SKILL.md").write_text(
-        _serialize_skill_md(fm, body), encoding="utf-8"
-    )
+    try:
+        target.mkdir()
+    except FileExistsError:
+        raise ServiceError(409, f"skill '{name}' already exists")
+    (target / "SKILL.md").write_bytes(data)
 
     # Re-stat and return a meta so caller can jump straight to the new skill.
     return _meta_from_candidate(_SkillCandidate(
@@ -426,7 +478,10 @@ def update_skill_md(name: str, frontmatter: dict, body: str) -> SkillMeta:
     skill_dir = _safe_skill_dir(name)
     skill_md = skill_dir / "SKILL.md"
     content = _serialize_skill_md(frontmatter or {}, body or "")
-    _atomic_write(skill_md, content.encode("utf-8"))
+    data = content.encode("utf-8")
+    if len(data) > _MAX_WRITE_BYTES:
+        raise ServiceError(413, "SKILL.md 超过 2 MB")
+    _atomic_write(skill_md, data)
     return _meta_from_candidate(_SkillCandidate(
         name=name, dir=skill_dir, skill_md=skill_md,
     ))
@@ -461,6 +516,7 @@ def write_file(name: str, rel_path: str, content: str) -> FileEntry:
 
     target.parent.mkdir(parents=True, exist_ok=True)
     _atomic_write(target, data)
+    _cached_meta.cache_clear()
 
     st = target.stat()
     return FileEntry(
@@ -481,12 +537,13 @@ def delete_file(name: str, rel_path: str) -> None:
     if not target.is_file():
         raise ServiceError(404, f"file not found: {rel_path}")
     target.unlink()
+    _cached_meta.cache_clear()
 
 
 def rename_skill(name: str, new_name: str) -> SkillMeta:
     """Rename a skill directory (possibly across categories)."""
     src = _safe_skill_dir(name)
-    validate_skill_name(new_name)
+    require_writable_name(new_name, creating=True)
     if new_name == name:
         raise ServiceError(400, "new name equals current name")
 

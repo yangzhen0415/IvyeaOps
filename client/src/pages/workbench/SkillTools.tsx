@@ -1,6 +1,8 @@
 import { Card, EmptyState, Segmented, Select as DsSelect } from "../../components/ds";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
+import { useAuth } from "../../App";
+import SkillPager, { PAGE_SIZE } from "../skill/SkillPager";
 import {
   listTools, runTool, pinTool, listRuns, getRun, deleteRun, repairTool, enrichTool,
   type SkillToolMeta, type SkillInput, type SseEvent, type SkillRunSummary, type RepairResult,
@@ -96,12 +98,15 @@ function catLabel(cat: string): string {
 
 // ── List page ─────────────────────────────────────────────────────────────────
 export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
+  const admin = useAuth().role === "admin";
+  const [page, setPage] = useState(0);
   const [tools, setTools]       = useState<SkillToolMeta[]>([]);
   const [categories, setCategories] = useState<Record<string, number>>({});
   const [filterCat, setFilterCat]   = useState<string>("");
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch]         = useState("");
   const [loading, setLoading]       = useState(true);
+  const [loadError, setLoadError] = useState("");
   const [activeTool, setActiveTool] = useState<SkillToolMeta | null>(null);
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
   // 默认只看运营相关的。技能库里大半是早年随 Hermes 一起导进来的通用技能（论文写作、
@@ -143,6 +148,7 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
 
   const loadTools = useCallback(async () => {
     setLoading(true);
+    setLoadError("");
     try {
       const res = await listTools(filterCat || undefined, search || undefined);
       setTools(res.tools);
@@ -152,11 +158,12 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
         const hit = res.tools.find((t) => t.name === want);
         if (hit) setActiveTool(hit);
       }
-    } catch { /**/ }
+    } catch (e) { setLoadError(errText(e, "读取技能失败，请稍后重试。")); }
     setLoading(false);
   }, [filterCat, search]);
 
   useEffect(() => { loadTools(); }, [loadTools]);
+  useEffect(() => { setPage(0); }, [scope, filterCat, search]);
 
   useEffect(() => {
     const want = new URLSearchParams(routerLoc.search).get("tool");
@@ -189,13 +196,13 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
           <span style={{ fontSize: "var(--fs-10)", color: "var(--t3)", flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
             运营商店 / <span style={{ color: "var(--t2)" }}>{activeTool.name.split("/").pop()}</span>
           </span>
-          <button
+          {admin && <button
             className="tbtn"
             style={{ color: "var(--red)", borderColor: "rgba(248,113,113,.35)" }}
             onClick={() => handleDelete(activeTool)}
           >
             删除工具
-          </button>
+          </button>}
         </div>
         <ToolPanel
           key={activeTool.name + ":" + activeTool.inputs.length}
@@ -211,9 +218,12 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
   // 按分类筛选或搜索时，用户已经在明确找东西了 —— 不再替他收起任何一项。
   const scoped = scope === "all" || filterCat || search ? tools : tools.filter(isOpsSkill);
   const hiddenCount = tools.length - scoped.length;
-  const paramTools = scoped.filter(isParamTool);
-  const agentSkills = scoped.filter((t) => !isParamTool(t));
-  const grouped: Record<string, SkillToolMeta[]> = {};
+  const currentPage = Math.max(0, Math.min(page, Math.ceil(scoped.length / PAGE_SIZE) - 1));
+  const pageTools = [...scoped].sort((a, b) => Number(isParamTool(b)) - Number(isParamTool(a)))
+    .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
+  const paramTools = pageTools.filter(isParamTool);
+  const agentSkills = pageTools.filter((t) => !isParamTool(t));
+  const grouped: Record<string, SkillToolMeta[]> = Object.create(null);
   for (const t of agentSkills) {
     const cat = t.category || "(未分类)";
     if (!grouped[cat]) grouped[cat] = [];
@@ -234,6 +244,7 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
           )}
         </div>
         <div className="dsx-toolbar-end">
+          <SkillPager count={scoped.length} page={currentPage} onChange={setPage} />
           <span className="dsx-search">
             <Icon name="search" size={14} />
             <input className="dsx-input" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} placeholder="搜索技能名称或描述" />
@@ -258,7 +269,8 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
         </div>
       )}
 
-      {!loading && scoped.length === 0 && (
+      {loadError && <div role="alert">{loadError}</div>}
+      {!loading && !loadError && scoped.length === 0 && (
         <Card><EmptyState icon="skill" title="还没有技能" desc="在「创建」里用一句话生成一个，会自动出现在这里。" /></Card>
       )}
 
@@ -276,7 +288,7 @@ export default function SkillTools({ embedded }: { embedded?: boolean } = {}) {
 
       {/* ── Agent 技能（文档型，描述任务交给 Agent 执行）── */}
       {!loading && agentSkills.length > 0 && (
-        <div className="skx-groups-title">说需求让 Agent 执行</div>
+        <div className="skx-groups-title">{admin ? "说需求让 Agent 执行" : "描述任务，让模型按技能说明处理"}</div>
       )}
       {!loading && Object.entries(grouped).map(([cat, items]) => {
         const collapsed = !!collapsedCats[cat];
@@ -335,6 +347,7 @@ function ToolCard({ tool: t, onOpen, onDelete }: {
 
 // ── Tool execution panel ──────────────────────────────────────────────────────
 function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged?: () => Promise<void> | void }) {
+  const admin = useAuth().role === "admin";
   const [params, setParams] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {};
     for (const inp of tool.inputs) init[inp.name] = inp.default || "";
@@ -455,7 +468,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
     }
     if (!override && tool.inputs.length === 0) {
       if (needsTask && !task.trim()) {
-        setError("请先描述你的任务，Agent 会按该技能的文档执行");
+        setError("请先描述你的任务。");
         return;
       }
       if (task.trim()) effective = { ...effective, task: task.trim() };
@@ -551,7 +564,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
               )}
             </div>
           </div>
-          <button
+          {(admin || tool.editable) && <button
             className="tbtn"
             onClick={togglePin}
             disabled={pinning}
@@ -559,7 +572,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
             title={pinned ? "从侧边栏移除" : "固定到侧边栏"}
           >
             {pinned ? "★ 已固定" : "☆ 固定"}
-          </button>
+          </button>}
         </div>
 
         {(tool.description_zh || tool.description) && (
@@ -575,8 +588,8 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
       {/* ── Agent-execution notice for doc-style skills ── */}
       {needsTask && (
         <div style={{ fontSize: "var(--fs-10)", color: "var(--t2)", background: "color-mix(in srgb, var(--blue) 6%, transparent)", border: "1px solid color-mix(in srgb, var(--blue) 22%, transparent)", borderLeft: "3px solid var(--blue)", borderRadius: "var(--r)", padding: "10px 12px", marginBottom: 14, lineHeight: 1.7 }}>
-          🤖 这是一个文档型技能，没有参数表单——在下面描述你的任务，Agent 会按该技能的文档来执行。
-          需要固定参数表单的话，可在「管理」中编辑该 Skill 补充 inputs。
+          {admin ? "在下面描述任务，Agent 会按照技能说明执行。可在管理页补充 inputs 来配置参数表单。"
+            : "在下面填写任务与资料。请先检查技能内容，运行会消耗模型额度。"}
         </div>
       )}
 
@@ -608,7 +621,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
             <div style={{ ...S.sectionLabel, ...S.accentBar, marginBottom: 0, flex: 1 }}>
               任务描述{needsTask ? "" : "（可选）"}
             </div>
-            {!enrich && (
+            {admin && !enrich && (
               <button
                 className="tbtn"
                 onClick={doEnrich}
@@ -642,7 +655,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
           disabled={loading || (needsTask && !task.trim())}
           style={{ fontSize: "var(--fs-11)", padding: "6px 16px", display: "flex", alignItems: "center", gap: 6 }}
         >
-          {loading ? <><span className="spin" />执行中…</> : needsTask ? "▷ 交给 Agent 执行" : "▷ 执行"}
+          {loading ? <><span className="spin" />执行中…</> : (needsTask && admin) ? "▷ 交给 Agent 执行" : "▷ 执行"}
         </button>
         {hasSample && !loading && (
           <button className="tbtn" onClick={fillSample} style={{ fontSize: "var(--fs-10)" }}>填充示例</button>
@@ -660,7 +673,7 @@ function ToolPanel({ tool, onToolChanged }: { tool: SkillToolMeta; onToolChanged
           <div style={{ fontSize: "var(--fs-10)", color: "var(--red)", background: "rgba(248,113,113,.07)", border: "1px solid rgba(248,113,113,.25)", borderLeft: "3px solid var(--red)", borderRadius: "var(--r)", padding: "8px 12px", lineHeight: 1.65 }}>
             {error}
           </div>
-          {!repair && (
+          {admin && !repair && (
             <button className="tbtn" onClick={doRepair} disabled={repairing}
               style={{ fontSize: "var(--fs-10)", marginTop: 6, color: "var(--amber)", borderColor: "rgba(251,191,36,.35)" }}>
               {repairing ? <><span className="spin" style={{ marginRight: 5 }} />AI 分析中…</> : "🛠 让 AI 修复此工具"}

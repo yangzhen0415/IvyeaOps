@@ -15,6 +15,7 @@ from typing import Any, AsyncGenerator
 from pydantic import BaseModel, Field
 
 from app.core.errors import ServiceError
+from app.core.skill_paths import personal_data_root
 from app.services import agent_skills, skill_repo
 
 logger = logging.getLogger("ivyea.services.skill_tools")
@@ -32,6 +33,7 @@ class SkillToolMeta(BaseModel):
     inputs: list[dict[str, Any]] = Field(default_factory=list)
     has_execution: bool = False  # whether the skill has a clear execution flow
     pinned: bool = False         # pinned skills get their own sidebar entry
+    editable: bool = True
     # --- Tool Spec (from the frontmatter `tool:` block, when present) -------
     # These let the visual layer faithfully render the skill instead of
     # guessing. Absent on legacy skills → sensible defaults.
@@ -137,8 +139,10 @@ def _build_meta(detail, pinned: bool) -> "SkillToolMeta":
     tool = _tool_block(fm)
     inputs = _resolve_inputs(fm, detail.content_body)
 
-    kind = tool.get("kind") or None
-    runtime = tool.get("runtime") or None
+    kind = str(tool.get("kind") or "") or None
+    runtime = str(tool.get("runtime") or "") or None
+    if personal_data_root() is not None:
+        runtime = "llm-only"
     output = tool.get("output") if isinstance(tool.get("output"), dict) else {}
     output_format = str(output.get("format") or "markdown")
     exportable = bool(output.get("exportable", False))
@@ -160,6 +164,7 @@ def _build_meta(detail, pinned: bool) -> "SkillToolMeta":
         inputs=inputs,
         has_execution=has_execution,
         pinned=pinned,
+        editable=getattr(detail, "editable", True),
         kind=kind,
         runtime=runtime,
         output_format=output_format,
@@ -387,7 +392,7 @@ def list_tools(category: str | None = None, q: str | None = None) -> SkillToolLi
 
         # Load full detail to parse the Tool Spec / inputs schema.
         try:
-            detail = skill_repo.get_skill(m.name)
+            detail = skill_repo.get_skill(m.name, include_files=False)
         except Exception:
             continue
 
@@ -412,12 +417,12 @@ def list_pinned_tools() -> list[SkillToolMeta]:
         if not getattr(m, "pinned", False):
             continue
         try:
-            out.append(_build_meta(skill_repo.get_skill(m.name), True))
+            out.append(_build_meta(skill_repo.get_skill(m.name, include_files=False), True))
         except Exception:
             out.append(SkillToolMeta(
                 name=m.name, category=m.category, description=m.description,
                 description_zh=m.description_zh, icon="⊞", inputs=[],
-                has_execution=True, pinned=True,
+                has_execution=True, pinned=True, editable=m.editable,
             ))
     return out
 
@@ -427,6 +432,8 @@ def pin_tool(body: PinBody) -> SkillToolMeta:
     try:
         skill_repo.set_pinned(body.skill_name, body.pinned)
         detail = skill_repo.get_skill(body.skill_name)
+    except ServiceError:
+        raise
     except Exception as exc:
         raise ServiceError(404, f"Skill not found: {exc}")
     return _build_meta(detail, bool(body.pinned))
@@ -524,6 +531,10 @@ def run_events(skill_name: str, params: dict, user: str) -> AsyncGenerator[dict,
 
     tool = _tool_block(detail.frontmatter)
     runtime = str(tool.get("runtime") or "").lower()
+    # Even a bundled skill takes user-supplied inputs. Keep all subaccount
+    # requests on their own text/vision provider, away from the shared Agent.
+    if personal_data_root() is not None:
+        runtime = "llm-only"
     skill_basename = detail.name.rsplit("/", 1)[-1]
 
     async def events() -> AsyncGenerator[dict, None]:
