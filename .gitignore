@@ -46,3 +46,6 @@ saved-images/
 
 # Local Codex/runtime scratch files
 /work/
+
+# 本地打包产物，发布包在 vendor/mark-companion 目录
+vendor/mark-companion-*.zip
