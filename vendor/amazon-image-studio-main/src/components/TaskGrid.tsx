@@ -2,6 +2,54 @@ import { useMemo, useRef, useState, useEffect } from 'react'
 import { useStore, reuseConfig, editOutputs, removeTask } from '../store'
 import { matchesTaskHistoryFilters } from '../lib/taskHistory'
 import TaskCard from './TaskCard'
+import type { TaskRecord } from '../types'
+import { getTaskHistoryCategory } from '../lib/taskHistory'
+
+// Each generate click is one section, newest submission first. Inside a section the
+// cards keep their planning order.
+type PlanGroup = 'listing' | 'premium' | 'mobile' | 'standard'
+
+function getPlanGroup(task: TaskRecord): PlanGroup {
+  // inferWorkflow() fills in workflow from the prompt for older tasks that have no category.
+  if (getTaskHistoryCategory(task).workflow !== 'amazon-aplus') return 'listing'
+  const type = task.category?.aPlusType ?? getTaskHistoryCategory(task).aPlusType
+  if (type === 'premium') return 'premium'
+  if (type === 'mobile') return 'mobile'
+  return 'standard'
+}
+
+function getSlotOrdinal(slot: string): number {
+  const digits = /(\d+)$/.exec(slot)?.[1]
+  return digits ? Number(digits) : 1
+}
+
+function getTaskSequence(task: { category?: { workflow?: string; amazonSlot?: string; aPlusType?: string; planSummary?: string; planOrder?: number } | null }): { prefix: string; ordinal: number; shortName: string } {
+  const slot = task.category?.amazonSlot ?? ''
+  const isMain = slot.toUpperCase() === 'MAIN'
+  const ordinal = task.category?.planOrder != null
+    ? task.category.planOrder + 1
+    : isMain ? 1 : getSlotOrdinal(slot) + 1
+  // planOrder is the position in the planning panel; slot digits are only a fallback.
+  // Prefer the summary captured at submit time; fall back to the slot-derived name.
+  const shortName = task.category?.planSummary || (isMain ? '白底主图' : `附图 ${getSlotOrdinal(slot)}`)
+  return { prefix: isMain || ordinal === 1 ? 'KV' : 'KV', ordinal, shortName }
+}
+
+// A "batch" is one planning round: every task submitted within 2 minutes of the first one.
+// Each batch is numbered 1..N on its own, so re-generating the same plan does not show
+// three cards all labelled "第 2 张".
+const BATCH_WINDOW_MS = 2 * 60 * 1000
+
+function groupByBatch(taskList: TaskRecord[]): TaskRecord[][] {
+  const sorted = [...taskList].sort((a, b) => a.createdAt - b.createdAt)
+  const batches: TaskRecord[][] = []
+  for (const task of sorted) {
+    const last = batches[batches.length - 1]
+    if (last && task.createdAt - last[0].createdAt <= BATCH_WINDOW_MS) last.push(task)
+    else batches.push([task])
+  }
+  return batches.reverse() // newest batch first
+}
 
 export default function TaskGrid() {
   const tasks = useStore((s) => s.tasks)
@@ -287,34 +335,68 @@ export default function TaskGrid() {
       data-task-grid-root
       className="relative min-h-[50vh]"
     >
-      <div ref={gridRef} className="grid grid-cols-1 gap-4 pb-10 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2 2xl:grid-cols-3">
-        {filteredTasks.map((task) => (
-          <div key={task.id} className="task-card-wrapper" data-task-id={task.id}>
-            <TaskCard
-              task={task}
-              onClick={(e) => {
-                if (Date.now() < suppressClickUntil.current) {
-                  e.preventDefault()
-                  return
-                }
-                suppressClickUntil.current = 0
-                const isCtrl = isMac ? e.metaKey : e.ctrlKey
-                if (isCtrl) {
-                  useStore.getState().toggleTaskSelection(task.id)
-                  return
-                }
+      <div ref={gridRef} className="pb-10">
+        {(() => {
+          // History follows submission order, newest first. A batch is one generate click;
+          // the batch that was submitted last is always at the top, whatever its plan type.
+          const batches = groupByBatch(filteredTasks)
+          return batches.map((batch, batchIndex) => {
+            const ordered = [...batch].sort((a, b) => getTaskSequence(a).ordinal - getTaskSequence(b).ordinal)
+            const label = getPlanGroup(batch[0]) === 'listing' ? '主副图'
+              : getPlanGroup(batch[0]) === 'premium' ? '高级A+'
+              : getPlanGroup(batch[0]) === 'mobile' ? '手机A+' : '标准A+'
+            const mixed = new Set(batch.map((task) => getPlanGroup(task))).size > 1
+            return (
+              <section key={batch[0]?.id ?? batchIndex} className="mb-8 last:mb-0">
+                <div className="mb-3 flex items-center gap-2">
+                  <h3 className="text-sm font-semibold text-gray-800 dark:text-gray-100">{mixed ? '本次生成' : label}</h3>
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-[11px] font-medium text-gray-500 dark:bg-white/[0.06] dark:text-gray-400">
+                    {batch.length} 张
+                  </span>
+                  <span className="text-[11px] text-gray-400 dark:text-gray-500">
+                    {(() => {
+                      const done = batch.map((task) => task.finishedAt ?? 0).filter(Boolean)
+                      const stamp = done.length ? Math.max(...done) : Math.max(...batch.map((task) => task.createdAt))
+                      return new Date(stamp).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })
+                    })()}
+                  </span>
+                  <div className="h-px flex-1 bg-gray-100 dark:bg-white/[0.06]" />
+                </div>
+                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3">
+                  {ordered.map((task) => (
+                    <div key={task.id} className="task-card-wrapper" data-task-id={task.id}>
+                      <TaskCard
+                        task={task}
+                        stackedPreview
+                        sequenceLabel={`${getTaskSequence(task).ordinal}`}
+                        sequenceShortName={getTaskSequence(task).shortName}
+                        onClick={(e) => {
+                          if (Date.now() < suppressClickUntil.current) {
+                            e.preventDefault()
+                            return
+                          }
+                          suppressClickUntil.current = 0
+                          const isCtrl = isMac ? e.metaKey : e.ctrlKey
+                          if (isCtrl) {
+                            useStore.getState().toggleTaskSelection(task.id)
+                            return
+                          }
 
-                setDetailTaskId(task.id)
-              }}
-              onReuse={() => reuseConfig(task)}
-              onEditOutputs={() => editOutputs(task)}
-              onDelete={() => handleDelete(task)}
-              isSelected={selectedTaskIds.includes(task.id)}
-            />
-          </div>
-        ))}
-      </div>
-      {selectionBox && (
+                          setDetailTaskId(task.id)
+                        }}
+                        onReuse={() => reuseConfig(task)}
+                        onEditOutputs={() => editOutputs(task)}
+                        onDelete={() => handleDelete(task)}
+                        isSelected={selectedTaskIds.includes(task.id)}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )
+          })
+        })()}
+      </div>      {selectionBox && (
         <div
           className="fixed bg-blue-500/20 border border-blue-500/50 pointer-events-none z-[30]"
           style={{

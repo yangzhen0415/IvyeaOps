@@ -962,3 +962,120 @@ input[type="number"] {
     transform: none;
   }
 }
+
+/* ── 2026-12 studio polish ─────────────────────────────────────────────
+   Lighter chrome, clearer surface hierarchy, roomier reading column.
+   Layered on the existing token scale so other views keep their look. */
+
+.studio-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 22px 4px 40px;
+  animation: studio-fade-in 240ms var(--ios-ease) both;
+}
+.studio-skeleton__bar {
+  height: 22px;
+  border-radius: 8px;
+  background: hsl(var(--muted));
+}
+.studio-skeleton__row {
+  display: grid;
+  grid-template-columns: 1fr 1.6fr;
+  gap: 14px;
+}
+.studio-skeleton__block {
+  height: 168px;
+  border-radius: var(--ios-radius-lg);
+  background: hsl(var(--muted));
+}
+.studio-skeleton__block--wide {
+  height: 168px;
+}
+.studio-skeleton__grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.studio-skeleton__card {
+  aspect-ratio: 1 / 1;
+  border-radius: var(--ios-radius-md);
+  background: hsl(var(--muted));
+}
+.studio-skeleton > * {
+  background-image: linear-gradient(100deg, transparent 20%, hsl(var(--surface) / 0.55) 42%, transparent 64%);
+  background-size: 220% 100%;
+  animation: studio-shimmer 1.5s linear infinite;
+}
+@keyframes studio-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -120% 0; }
+}
+@keyframes studio-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* Softer, more legible surfaces: hairline borders instead of heavy blur-only cards */
+.ios-card,
+.ios-group {
+  border: 1px solid hsl(var(--border) / 0.7);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.03), 0 8px 28px rgb(0 0 0 / 0.045);
+}
+
+/* Wider working area on large screens so panels are not squeezed in the middle */
+@media (min-width: 1280px) {
+  :root {
+    --home-content-max-width: 88rem;
+    --home-content-half-width: 44rem;
+  }
+}
+
+/* Header: trim vertical bulk so the canvas starts higher */
+header.ios-header,
+.ios-header {
+  backdrop-filter: blur(28px) saturate(1.35);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+}
+
+/* Grouped panels read as one surface with clear internal separation */
+.ios-group-row + .ios-group-row {
+  border-top-color: hsl(var(--separator) / 0.55);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .studio-skeleton,
+  .studio-skeleton > * {
+    animation: none;
+  }
+}
+
+/* Model-connection link: a quiet pill in the corner instead of a floating text label */
+.studio-connections-link {
+  position: fixed;
+  right: max(14px, var(--safe-area-right));
+  bottom: max(14px, var(--safe-area-bottom));
+  z-index: 40;
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid hsl(var(--border) / 0.8);
+  background: hsl(var(--surface) / 0.86);
+  color: hsl(var(--muted-foreground));
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1;
+  text-decoration: none;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  box-shadow: var(--ios-shadow-1);
+  transition: color var(--ios-duration-fast) var(--ios-ease),
+    border-color var(--ios-duration-fast) var(--ios-ease);
+}
+.studio-connections-link:hover {
+  color: hsl(var(--foreground));
+  border-color: hsl(var(--primary) / 0.35);
+}
+.studio-connections-link:focus-visible {
+  outline: 3px solid hsl(var(--primary) / 0.28);
+  outline-offset: 2px;
+}

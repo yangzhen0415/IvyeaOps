@@ -1,23 +1,31 @@
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import { initStore } from './store'
 import { useStore } from './store'
 import { buildSettingsFromUrlParams, clearUrlSettingParams, hasUrlSettingParams } from './lib/urlSettings'
 import { useDockerApiUrlMigrationNotice } from './hooks/useDockerApiUrlMigrationNotice'
 import Header from './components/Header'
-import AmazonPlanner from './components/AmazonPlanner'
-import ImageEditorPage from './components/ImageEditorPage'
-import SyntheticPerformerTaggerPage from './components/SyntheticPerformerTaggerPage'
 import SearchBar from './components/SearchBar'
 import TaskGrid from './components/TaskGrid'
 import InputBar from './components/InputBar'
-import DetailModal from './components/DetailModal'
-import Lightbox from './components/Lightbox'
 
-import ConfirmDialog from './components/ConfirmDialog'
 import Toast from './components/Toast'
-import MaskEditorModal from './components/MaskEditorModal'
-import ImageContextMenu from './components/ImageContextMenu'
 import { useGlobalClickSuppression } from './lib/clickSuppression'
+import { PageSkeleton } from './components/PageSkeleton'
+
+// These views pull in the heaviest code (canvas, mask editing, planner). Load them
+// only when opened so the studio shell paints immediately instead of after ~900 KB.
+const AmazonPlanner = lazy(() => import('./components/AmazonPlanner'))
+const ImageEditorPage = lazy(() => import('./components/ImageEditorPage'))
+const SyntheticPerformerTaggerPage = lazy(() => import('./components/SyntheticPerformerTaggerPage'))
+const DetailModal = lazy(() => import('./components/DetailModal'))
+const Lightbox = lazy(() => import('./components/Lightbox'))
+const ConfirmDialog = lazy(() => import('./components/ConfirmDialog'))
+const MaskEditorModal = lazy(() => import('./components/MaskEditorModal'))
+const ImageContextMenu = lazy(() => import('./components/ImageContextMenu'))
+
+const Lazy = ({ children, name }: { children: React.ReactNode; name: string }) => (
+  <Suspense fallback={name === 'modal' ? null : <PageSkeleton />} >{children}</Suspense>
+)
 
 export type AppView = 'home' | 'editor' | 'tagger'
 
@@ -97,12 +105,12 @@ export default function App() {
       <main data-home-main data-drag-select-surface className={view === 'home' ? 'home-main-with-dock pb-48 lg:pb-10' : 'pb-10'}>
         <div className={`safe-area-x mx-auto lg:!px-6 ${view === 'editor' ? 'max-w-[96rem]' : 'max-w-7xl'}`}>
           {view === 'editor' ? (
-            <ImageEditorPage />
+            <Lazy name="page"><ImageEditorPage /></Lazy>
           ) : view === 'tagger' ? (
-            <SyntheticPerformerTaggerPage />
+            <Lazy name="page"><SyntheticPerformerTaggerPage /></Lazy>
           ) : (
             <>
-              <AmazonPlanner />
+              <Suspense fallback={<PageSkeleton />}><AmazonPlanner /></Suspense>
               <SearchBar />
               <TaskGrid />
             </>
@@ -110,13 +118,13 @@ export default function App() {
         </div>
       </main>
       {view === 'home' && <InputBar />}
-      <DetailModal />
-      <Lightbox />
-<a href="/connections" target="_top" style={{position:'fixed',right:16,bottom:16,zIndex:9999}}>Mark跨境说 · 模型连接</a>
-      <ConfirmDialog />
+      <Lazy name="modal"><DetailModal /></Lazy>
+      <Lazy name="modal"><Lightbox /></Lazy>
+<a className="studio-connections-link" href="/connections" target="_top" rel="noreferrer">模型连接</a>
+      <Lazy name="modal"><ConfirmDialog /></Lazy>
       <Toast />
-      <MaskEditorModal />
-      <ImageContextMenu />
+      <Lazy name="modal"><MaskEditorModal /></Lazy>
+      <Lazy name="modal"><ImageContextMenu /></Lazy>
     </>
   )
 }

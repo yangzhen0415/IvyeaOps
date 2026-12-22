@@ -18,6 +18,12 @@ interface Props {
   onClick: (e: React.MouseEvent | React.TouchEvent) => void
   isSelected?: boolean
   disableSwipe?: boolean
+  /** Stack the preview above the text for every card, like a product sheet. */
+  stackedPreview?: boolean
+  /** Short label shown under the preview, e.g. KV1 / A1. */
+  sequenceLabel?: string
+  /** Chinese short name next to the label, e.g. 白底主图 / 首屏大图. */
+  sequenceShortName?: string
 }
 
 const TASK_SIZE_PATTERN = /^\s*(\d+)\s*[xX×]\s*(\d+)\s*$/
@@ -88,6 +94,9 @@ export default function TaskCard({
   onClick,
   isSelected,
   disableSwipe,
+  stackedPreview = false,
+  sequenceLabel,
+  sequenceShortName,
 }: Props) {
   const [thumbSrc, setThumbSrc] = useState<string>('')
   const [coverRatio, setCoverRatio] = useState<string>('')
@@ -289,7 +298,8 @@ export default function TaskCard({
       }
     }
 
-    if (imageId) {
+    const loadThumbnail = () => {
+      if (!imageId || cancelled) return
       unsubscribe = subscribeImageThumbnail(imageId, applyThumbnail)
       ensureImageThumbnailCached(imageId).then((thumbnail) => {
         if (cancelled || !thumbnail) return
@@ -298,9 +308,21 @@ export default function TaskCard({
         if (!cancelled) setThumbSrc('')
       })
     }
+    let observer: IntersectionObserver | undefined
+    if (imageId && cardRef.current && typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(entries => {
+        if (!entries.some(entry => entry.isIntersecting)) return
+        observer?.disconnect()
+        loadThumbnail()
+      }, { rootMargin: '160px' })
+      observer.observe(cardRef.current)
+    } else {
+      loadThumbnail()
+    }
 
     return () => {
       cancelled = true
+      observer?.disconnect()
       unsubscribe?.()
     }
   }, [task.outputImages])
@@ -353,9 +375,11 @@ export default function TaskCard({
   const actualSizeForFirstImage = firstOutputImageId ? task.actualParamsByImage?.[firstOutputImageId]?.size : undefined
   const requestedOrActualRatio = parseTaskSizeRatio(actualSizeForFirstImage ?? task.actualParams?.size ?? task.params.size)
   const previewAspectRatio = coverAspectRatio ?? requestedOrActualRatio
-  const useWidePreviewLayout = Boolean(previewAspectRatio && previewAspectRatio >= WIDE_PREVIEW_RATIO)
-  const widePreviewStyle = useWidePreviewLayout && previewAspectRatio
-    ? { aspectRatio: `${clampWidePreviewRatio(previewAspectRatio)} / 1` }
+  const useWidePreviewLayout = stackedPreview || Boolean(previewAspectRatio && previewAspectRatio >= WIDE_PREVIEW_RATIO)
+  const widePreviewStyle = useWidePreviewLayout
+    ? previewAspectRatio
+      ? { aspectRatio: `${stackedPreview ? Math.min(Math.max(previewAspectRatio, 0.75), 3) : clampWidePreviewRatio(previewAspectRatio)} / 1` }
+      : { aspectRatio: '1 / 1' }
     : undefined
   const previewImageClass = useWidePreviewLayout ? 'h-full w-full object-contain' : 'w-full h-full object-cover'
   const historyCategory = getTaskHistoryCategory(task)
@@ -433,6 +457,31 @@ export default function TaskCard({
         </div>
       )}
       <div className={useWidePreviewLayout ? 'flex flex-col' : 'flex h-40'}>
+        {/* Header row: "第 N 张 · 名称" plus a status pill, like the reference sheet. */}
+        {stackedPreview && (
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[hsl(var(--primary))]">
+                <svg className="h-2.5 w-2.5 text-white" fill="none" stroke="currentColor" strokeWidth={3} viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
+                </svg>
+              </span>
+              <span className="truncate text-xs font-semibold text-gray-800 dark:text-gray-100">
+                第 {sequenceLabel?.replace(/\D+/g, '') || '-'} 张
+                {sequenceShortName ? <span className="font-normal text-gray-500 dark:text-gray-400"> · {sequenceShortName}</span> : null}
+              </span>
+            </span>
+            <span className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+              task.status === 'done'
+                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-300'
+                : task.status === 'error'
+                ? 'bg-red-50 text-red-600 dark:bg-red-400/10 dark:text-red-300'
+                : 'bg-blue-50 text-blue-600 dark:bg-blue-400/10 dark:text-blue-300'
+            }`}>
+              {task.status === 'done' ? '已生成' : task.status === 'error' ? '失败' : '生成中…'}
+            </span>
+          </div>
+        )}
         {/* 左侧图片区域 */}
         <div
           className={`${useWidePreviewLayout ? 'w-full' : 'w-40 min-w-[10rem] h-full flex-shrink-0'} bg-gray-100 dark:bg-black/20 relative flex items-center justify-center overflow-hidden`}

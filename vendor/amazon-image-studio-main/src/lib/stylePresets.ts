@@ -89,7 +89,37 @@ export async function ensureStylePresetImageStored(presetId: string, signal?: Ab
   const preset = getStylePresetById(presetId)
   if (!preset) throw new Error('预设风格不存在')
 
-  const dataUrl = await loadStylePresetDataUrl(preset.id, signal)
-  const imageId = await storeImage(dataUrl, 'preset')
-  return { preset, imageId, dataUrl }
+  // The preset image never changes, so resolve it once per page load. Previously every
+  // mount re-downloaded it, re-hashed the whole file and re-wrote it to IndexedDB, which
+  // kept the "正在加载风格参考图" banner on screen for seconds on each visit.
+  const cached = presetImageCache.get(preset.id)
+  if (cached) return cached
+
+  const pending = presetImagePending.get(preset.id)
+  if (pending) return pending
+
+  const task = (async () => {
+    const dataUrl = await loadStylePresetDataUrl(preset.id, signal)
+    const imageId = await storeImage(dataUrl, 'preset')
+    const result = { preset, imageId, dataUrl }
+    presetImageCache.set(preset.id, result)
+    return result
+  })().finally(() => presetImagePending.delete(preset.id))
+
+  presetImagePending.set(preset.id, task)
+  return task
+}
+
+const presetImageCache = new Map<string, { preset: StylePreset; imageId: string; dataUrl: string }>()
+const presetImagePending = new Map<string, Promise<{ preset: StylePreset; imageId: string; dataUrl: string }>>()
+
+/** True when the preset image is already resolved in memory (no network or decode needed). */
+export function isStylePresetCached(presetId: string): boolean {
+  return presetImageCache.has(presetId)
+}
+
+/** Warm the default preset during idle time so the first selection does not block on it. */
+export function warmDefaultStylePreset(presetId: string): void {
+  if (presetImageCache.has(presetId) || presetImagePending.has(presetId)) return
+  void ensureStylePresetImageStored(presetId).catch(() => {})
 }

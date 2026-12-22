@@ -1,5 +1,6 @@
 import { DEFAULT_STREAM_PARTIAL_IMAGES, type ApiProfile, type CustomProviderDefinition, type CustomProviderPollMapping, type CustomProviderResultMapping, type CustomProviderSubmitMapping, type ImageApiResponse, type ImageResponseItem, type ResponsesApiResponse, type ResponsesOutputItem, type TaskParams } from '../types'
 import { dataUrlToBlob, imageDataUrlToPngBlob, maskDataUrlToPngBlob } from './canvasImage'
+import { submitManagedImageJob } from './managedImageJob'
 import { buildApiUrl, readClientDevProxyConfig, shouldUseApiProxy } from './devProxy'
 import { isImageStreamingEnabled, isOpenRouterImageGenerationProfile } from './apiProfiles'
 import {
@@ -623,7 +624,7 @@ export async function callOpenAICompatibleImageApi(opts: CallApiOptions, profile
 
 async function callImagesApi(opts: CallApiOptions, profile: ApiProfile, customProvider?: CustomProviderDefinition | null): Promise<CallApiResult> {
   const n = opts.params.n > 0 ? opts.params.n : 1
-  if ((profile.codexCli || (isImageStreamingEnabled(profile) && n > 1)) && n > 1) {
+  if (!opts.managedJob && (profile.codexCli || (isImageStreamingEnabled(profile) && n > 1)) && n > 1) {
     return callImagesApiConcurrent(opts, profile, n, customProvider)
   }
 
@@ -775,9 +776,12 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
 
   const abortController = createLinkedAbortController(profile.timeout, opts.signal)
   const controller = abortController.controller
+  const send = (url: string, init: RequestInit) => opts.managedJob
+    ? submitManagedImageJob(url, init, opts.managedJob)
+    : fetch(url, init)
 
   try {
-    let response: Response
+    let response: Response | CallApiResult
 
     if (isEdit) {
       const formData = new FormData()
@@ -833,7 +837,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
         formData.append('mask', maskBlob, 'mask.png')
       }
 
-      response = await fetch(buildApiUrl(profile.baseUrl, paths.editPath, proxyConfig, useApiProxy), {
+      response = await send(buildApiUrl(profile.baseUrl, paths.editPath, proxyConfig, useApiProxy), {
         method: 'POST',
         headers: requestHeaders,
         cache: 'no-store',
@@ -867,7 +871,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
         body.partial_images = getStreamPartialImages(profile)
       }
 
-      response = await fetch(buildApiUrl(profile.baseUrl, paths.generationPath, proxyConfig, useApiProxy), {
+      response = await send(buildApiUrl(profile.baseUrl, paths.generationPath, proxyConfig, useApiProxy), {
         method: 'POST',
         headers: {
           ...requestHeaders,
@@ -879,6 +883,7 @@ async function callImagesApiSingle(opts: CallApiOptions, profile: ApiProfile, cu
       })
     }
 
+    if ('images' in response) return response
     if (!response.ok) {
       throw new Error(await getApiErrorMessage(response))
     }

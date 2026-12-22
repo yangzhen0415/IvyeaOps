@@ -9,7 +9,8 @@ import { installMobileViewportGuards } from './lib/viewport'
 installMobileViewportGuards()
 
 async function boot() {
-  document.getElementById('root')!.textContent = '正在打开图片工作台…'
+  const root = document.getElementById('root')!
+  root.innerHTML = '<div class="studio-skeleton" role="status" aria-label="正在加载图片工作台"><div class="studio-skeleton__bar" style="width:34%"></div><div class="studio-skeleton__row"><div class="studio-skeleton__block"></div><div class="studio-skeleton__block studio-skeleton__block--wide"></div></div><div class="studio-skeleton__grid">' + '<div class="studio-skeleton__card"></div>'.repeat(6) + '</div></div>'
   const response = await fetch('/api/amazon-image-studio/bootstrap', {credentials:'same-origin', cache:'no-store'})
   if (!response.ok) {
     let detail = ''

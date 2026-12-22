@@ -21,6 +21,8 @@ import {
   deleteImageIfUnreferenced,
   ensureImageCached,
   ensureImageThumbnailCached,
+  subscribeImageThumbnail,
+  refreshManagedImageTask,
   submitTaskWithInput,
   useStore,
 } from '../store'
@@ -100,22 +102,29 @@ function useImageDataUrls(ids: string[]) {
   return dataUrls
 }
 
-function HistoryThumbnail({ imageId }: { imageId: string }) {
-  const [src, setSrc] = useState<string | null>(null)
+function usePreviewThumbnail(imageId: string | null) {
+  const [preview, setPreview] = useState<{ id: string; dataUrl: string; width?: number; height?: number } | null>(null)
 
   useEffect(() => {
+    if (!imageId) return
     let cancelled = false
-    void ensureImageThumbnailCached(imageId).then(async (thumbnail) => {
-      const next = thumbnail?.dataUrl ?? await ensureImageCached(imageId)
-      if (!cancelled) setSrc(next ?? null)
-    })
+    const update = (next?: { dataUrl: string; width?: number; height?: number }) => {
+      if (!cancelled && next) setPreview({ id: imageId, ...next })
+    }
+    const unsubscribe = subscribeImageThumbnail(imageId, update)
+    void ensureImageThumbnailCached(imageId).then(update).catch(() => {})
     return () => {
       cancelled = true
+      unsubscribe()
     }
   }, [imageId])
+  return preview?.id === imageId ? preview : null
+}
 
+function HistoryThumbnail({ imageId }: { imageId: string }) {
+  const src = usePreviewThumbnail(imageId)?.dataUrl
   return src
-    ? <img src={src} alt="历史输出" className="h-full w-full object-cover" />
+    ? <img src={src} loading="lazy" decoding="async" alt="历史输出" className="h-full w-full object-cover" />
     : <div className="h-full w-full animate-pulse bg-gray-100 dark:bg-gray-800" />
 }
 
@@ -276,7 +285,6 @@ export default function ImageEditorPage() {
   const [zoom, setZoom] = useState(1)
   const [dimensions, setDimensions] = useState({ width: 1, height: 1 })
   const [canPan, setCanPan] = useState(false)
-  const [outputDimensions, setOutputDimensions] = useState<{ width: number; height: number } | null>(null)
   const [currentAnnotation, setCurrentAnnotation] = useState<SeedreamAnnotation | null>(null)
   const [movingAnnotation, setMovingAnnotation] = useState<SeedreamAnnotation | null>(null)
   const [selectedAnnotationId, setSelectedAnnotationId] = useState<string | null>(null)
@@ -290,14 +298,12 @@ export default function ImageEditorPage() {
     [draft.engine, draft.latestTaskId, tasks],
   )
   const outputImageId = latestTask?.outputImages[0] ?? null
-  const requestedImageIds = [
-    ...(draft.sourceImageId ? [draft.sourceImageId] : []),
-    ...draft.referenceImageIds,
-    ...(outputImageId ? [outputImageId] : []),
-  ]
+  const requestedImageIds = draft.sourceImageId ? [draft.sourceImageId] : []
   const imageDataUrls = useImageDataUrls(requestedImageIds)
   const sourceDataUrl = draft.sourceImageId ? imageDataUrls[draft.sourceImageId] : null
-  const outputDataUrl = outputImageId ? imageDataUrls[outputImageId] : null
+  const outputPreview = usePreviewThumbnail(outputImageId)
+  const outputDataUrl = outputPreview?.dataUrl
+  const outputDimensions = outputPreview?.width && outputPreview.height ? outputPreview : null
   const homeProfile = useMemo(() => getHomeApiProfile(settings), [settings])
   const seedreamProfile = useMemo(() => getSeedreamEditorProfile(settings), [settings])
   const profile = draft.engine === 'seedream' ? seedreamProfile : homeProfile
@@ -338,10 +344,6 @@ export default function ImageEditorPage() {
     setRedoStack([])
     setZoom(1)
   }, [draft.sourceImageId])
-
-  useEffect(() => {
-    setOutputDimensions(null)
-  }, [outputImageId])
 
   useEffect(() => {
     const viewport = canvasViewportRef.current
@@ -891,7 +893,7 @@ export default function ImageEditorPage() {
                 {draft.referenceImageIds.map((imageId, index) => (
                   <div key={imageId} className="ios-card group relative overflow-hidden !rounded-[var(--ios-radius-md)]">
                     <div className="aspect-square">
-                      {imageDataUrls[imageId] ? <img src={imageDataUrls[imageId]} alt={`参考图 ${index + 1}`} className="h-full w-full object-cover" /> : <div className="h-full w-full animate-pulse bg-gray-100 dark:bg-gray-800" />}
+                      <HistoryThumbnail imageId={imageId} />
                     </div>
                     <div className="absolute left-1.5 top-1.5 z-10 rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-semibold text-white shadow-md ring-1 ring-white/20 backdrop-blur-sm">参考 {index + 1}</div>
                     <button
@@ -950,8 +952,13 @@ export default function ImageEditorPage() {
           <div className="flex min-h-48 items-center justify-center px-4 text-sm text-gray-400">提交编辑任务后，结果会显示在这里</div>
         ) : latestTask.status === 'running' ? (
           <div className="flex min-h-56 flex-col items-center justify-center gap-3 px-4 text-sm text-gray-500 dark:text-gray-400">
-            {streamPreviews[latestTask.id] ? <img src={streamPreviews[latestTask.id]} alt="编辑预览" className="max-h-80 max-w-full rounded-[var(--ios-radius-md)] object-contain opacity-80 shadow-[var(--ios-shadow-1)]" /> : <span className="h-7 w-7 animate-spin rounded-full border-2 border-[hsl(var(--primary)/0.2)] border-t-[hsl(var(--primary))]" />}
-            {latestTask.apiProfileName || '图片模型'}正在处理图片
+            {latestTask.managedAwaitingStatus ? <>
+              <span>暂未收到生成结果，任务 ID 已保留。</span>
+              <button type="button" className="underline" onClick={() => void refreshManagedImageTask(latestTask.id)}>查看任务状态</button>
+            </> : <>
+              {streamPreviews[latestTask.id] ? <img src={streamPreviews[latestTask.id]} alt="编辑预览" className="max-h-80 max-w-full rounded-[var(--ios-radius-md)] object-contain opacity-80 shadow-[var(--ios-shadow-1)]" /> : <span className="h-7 w-7 animate-spin rounded-full border-2 border-[hsl(var(--primary)/0.2)] border-t-[hsl(var(--primary))]" />}
+              {latestTask.apiProfileName || '图片模型'}正在处理图片
+            </>}
           </div>
         ) : latestTask.status === 'error' ? (
           <div className="flex min-h-48 flex-col items-center justify-center px-5 text-center">
@@ -969,12 +976,6 @@ export default function ImageEditorPage() {
                   data-output-image-ids={latestTask.outputImages.join(',')}
                   alt="图片编辑结果"
                   className="saveable-image max-h-[70vh] max-w-full object-contain"
-                  onLoad={(event) => {
-                    const image = event.currentTarget
-                    if (image.naturalWidth > 0 && image.naturalHeight > 0) {
-                      setOutputDimensions({ width: image.naturalWidth, height: image.naturalHeight })
-                    }
-                  }}
                 />
               ) : <span className="text-sm text-gray-400">正在读取结果…</span>}
             </button>

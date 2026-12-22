@@ -1,4 +1,5 @@
 import type { AppSettings, TaskParams } from '../types'
+import type { ManagedImage, ManagedJob } from './managedImageJob'
 
 export const MIME_MAP: Record<string, string> = {
   png: 'image/png',
@@ -20,11 +21,14 @@ export interface CallApiOptions {
   onFalRequestEnqueued?: (request: { requestId: string; endpoint: string }) => void
   onCustomTaskEnqueued?: (task: { taskId: string }) => void
   onPartialImage?: (partial: { image: string; partialImageIndex?: number; requestIndex?: number }) => void
+  managedJob?: ManagedJob
 }
 
 export interface CallApiResult {
-  /** base64 data URL 列表 */
+  /** 旧接口的 data URL，或工作台返回的原图 URL */
   images: string[]
+  managedImages?: ManagedImage[]
+  managedAwaitingStatus?: boolean
   /** API 返回的实际生效参数 */
   actualParams?: Partial<TaskParams>
   /** 每张图片对应的实际生效参数 */

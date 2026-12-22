@@ -46,7 +46,8 @@ import {
   clearImages,
   storeImage,
 } from './lib/db'
-import { callImageApi } from './lib/api'
+import { callImageApi, type CallApiResult } from './lib/api'
+import { managedImageOwner, newManagedImageJobId, pollManagedImageJob, type ManagedImage } from './lib/managedImageJob'
 import { callAgentConversationTitleApi, callAgentResponsesApi, callBatchImageSingle, parseBatchImageCallArguments, type AgentApiResultImage, type BatchImageCallResult } from './lib/agentApi'
 import { collectAgentRoundOutputImageSlots, getAgentCurrentReferenceId, getAgentGeneratedImageReferenceId, replaceAgentPromptImageReferencesForApi } from './lib/agentImageReferences'
 import { IMAGE_FETCH_CORS_HINT } from './lib/imageApiShared'
@@ -149,6 +150,10 @@ function createNextSubmitTaskCategory(task: TaskRecord): NonNullable<TaskRecord[
   if (amazonSlot) category.amazonSlot = amazonSlot
   if (workflow === 'amazon-aplus' && aPlusType) category.aPlusType = aPlusType
   category.marketplaceId = marketplaceId
+  // Keep the plan title and position when a task is reused; otherwise the history card
+  // loses its selling-point caption and planning order.
+  if (task.category?.planSummary?.trim()) category.planSummary = task.category.planSummary.trim()
+  if (Number.isInteger(task.category?.planOrder)) category.planOrder = task.category?.planOrder
   if (styleReferenceImageId && !(workflow === 'amazon-listing' && isAmazonListingMainSlot(amazonSlot))) {
     category.styleReferenceImageId = styleReferenceImageId
   }
@@ -1464,7 +1469,7 @@ function isAsyncCustomProviderTask(settings: AppSettings, provider: string, hasI
 export function markInterruptedOpenAIRunningTasks(tasks: TaskRecord[], now = Date.now()) {
   const interruptedTasks: TaskRecord[] = []
   const updatedTasks = tasks.map((task) => {
-    if (!isRunningOpenAITask(task) || task.customTaskId) return task
+    if (!isRunningOpenAITask(task) || task.customTaskId || task.managedTaskId) return task
 
     const updated: TaskRecord = {
       ...task,
@@ -1777,11 +1782,14 @@ async function completeRecoveredFalTask(task: TaskRecord, result: Awaited<Return
 
   const actualParamsList = await resolveImageSizeParamsList(result.images, result.actualParamsList)
   const outputIds: string[] = []
-  for (const dataUrl of result.images) {
+  // Storing an image decodes it on a canvas to build a thumbnail. Doing that one image at a
+  // time made a finished batch keep spinning after the relay had already returned every image.
+  const stored = await Promise.all(result.images.map(async (dataUrl) => {
     const imgId = await storeImage(dataUrl, 'generated')
     cacheImage(imgId, dataUrl)
-    outputIds.push(imgId)
-  }
+    return imgId
+  }))
+  outputIds.push(...stored)
 
   updateTaskInStore(task.id, {
     outputImages: outputIds,
@@ -1839,6 +1847,9 @@ export async function initStore() {
   useStore.getState().setTasks(tasks)
   showSupportPromptForExistingLocalData(tasks)
   for (const task of tasks) {
+    if (task.managedTaskId && task.status === 'running') {
+      void refreshManagedImageTask(task.id, task.managedAwaitingStatus === true)
+    }
     if (
       task.apiProvider === 'fal' &&
       task.falRequestId &&
@@ -1882,15 +1893,11 @@ export async function initStore() {
 
   // 只枚举 key 清理孤立图片，避免启动时把所有 4K 原图读进内存。
   const imageIds = await getAllImageIds()
-  const referencedImageIds: string[] = []
   for (const imgId of imageIds) {
-    if (referencedIds.has(imgId)) {
-      referencedImageIds.push(imgId)
-    } else {
+    if (!managedImageOwner() && !referencedIds.has(imgId)) {
       await deleteImage(imgId)
     }
   }
-  scheduleThumbnailBackfill(referencedImageIds)
 
   const availableImageIds = new Set(imageIds)
   const restoredSeedreamDraft = normalizeSeedreamEditorDraft({
@@ -2018,6 +2025,26 @@ export interface SubmitTaskWithInputRequest {
 
 /** 使用指定配置和输入创建任务，不读取或修改首页输入状态。 */
 export async function submitTaskWithInput(request: SubmitTaskWithInputRequest): Promise<string | null> {
+  // The same prompt at a different target size is a different image: reusing a Premium A+
+  // prompt for Mobile A+ must not be rejected as a duplicate while the Premium set is still
+  // running. Size and slot are part of the identity.
+  const key = `${request.prompt.trim()}\u0000${request.params.size ?? ''}\u0000${request.category?.amazonSlot ?? ''}\u0000${request.category?.aPlusType ?? ''}`
+  const taskKey = (task: TaskRecord) => `${task.prompt.trim()}\u0000${task.params.size ?? ''}\u0000${task.category?.amazonSlot ?? ''}\u0000${task.category?.aPlusType ?? ''}`
+  if (pendingImagePrompts.has(key) || useStore.getState().tasks.some(task => task.status === 'running' && taskKey(task) === key)) {
+    useStore.getState().showToast('相同提示词的任务正在处理', 'info')
+    return null
+  }
+  pendingImagePrompts.add(key)
+  try {
+    return await enqueueTask(request)
+  } finally {
+    pendingImagePrompts.delete(key)
+  }
+}
+
+const pendingImagePrompts = new Set<string>()
+
+async function enqueueTask(request: SubmitTaskWithInputRequest): Promise<string | null> {
   const state = useStore.getState()
   const settings = normalizeSettings(state.settings)
   const homeProfile = getHomeApiProfile(state.settings)
@@ -3720,6 +3747,43 @@ async function executeAgentRound(
   }
 }
 
+// A 70s image request can lose its connection on the way to nginx (mobile NAT, office
+// gateway) — the server never logs it and the card just said "失败". Re-send those once.
+const networkRetryCounts = new Map<string, number>()
+const MAX_NETWORK_RETRIES = 1
+function isNetworkDropError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') return false
+  const message = err instanceof Error ? err.message : String(err)
+  return /failed to fetch|fetch failed|load failed|networkerror|network request failed|networkerror when attempting to fetch|load failed|连接|断开|中断|network/i.test(message)
+}
+
+// The relay (novapi.xyz) only truly generates ~5 images at a time; everything past that
+// queues on its side and every request then takes 70s instead of 40s, long enough that
+// some connections get dropped in transit. Hold the extra requests here and release them
+// as slots free up, so each one stays short and completes.
+// This gate is per browser tab, and a tab is one user, but a user may run Listing + A+ at
+// the same time and the site has many users. 100 keeps a single user's full batch in flight
+// while still bounding a runaway loop.
+const MAX_INFLIGHT_IMAGE_REQUESTS = 100
+let inflightImageRequests = 0
+const imageRequestWaiters: Array<() => void> = []
+async function acquireImageRequestSlot(): Promise<() => void> {
+  if (inflightImageRequests < MAX_INFLIGHT_IMAGE_REQUESTS) {
+    inflightImageRequests += 1
+  } else {
+    await new Promise<void>((resolve) => { imageRequestWaiters.push(resolve) })
+    inflightImageRequests += 1
+  }
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    inflightImageRequests -= 1
+    const next = imageRequestWaiters.shift()
+    if (next) next()
+  }
+}
+
 async function executeTask(taskId: string) {
   const { settings } = useStore.getState()
   const task = useStore.getState().tasks.find((t) => t.id === taskId)
@@ -3739,6 +3803,9 @@ async function executeTask(taskId: string) {
   const activeProfile = taskProfile ?? getActiveApiProfile(settings)
   const requestSettings = createSettingsForApiProfile(settings, activeProfile)
   const taskProvider = task.apiProvider ?? activeProfile.provider
+  // The production backend has no job queue: images/edits returns 200 + b64_json directly.
+  // Routing through submitManagedImageJob made every submit fail with "提交失败（HTTP 200）".
+  const owner = undefined as string | undefined
   let falRequestInfo: { requestId: string; endpoint: string } | null = task.falRequestId && task.falEndpoint
         ? { requestId: task.falRequestId, endpoint: task.falEndpoint }
     : null
@@ -3746,7 +3813,7 @@ async function executeTask(taskId: string) {
     ? { taskId: task.customTaskId }
     : null
 
-  if (taskProvider !== 'fal' && !isAsyncCustomProviderTask(requestSettings, taskProvider, task.inputImageIds.length > 0)) {
+  if (!owner && taskProvider !== 'fal' && !isAsyncCustomProviderTask(requestSettings, taskProvider, task.inputImageIds.length > 0)) {
     scheduleOpenAIWatchdog(taskId, activeProfile.timeout, activeProfile)
   }
 
@@ -3766,13 +3833,28 @@ async function executeTask(taskId: string) {
     const preparedPayload = await prepareReferenceImageAndMaskPayload(inputDataUrls, maskDataUrl)
     const apiInputDataUrls = preparedPayload.dataUrls
     const apiMaskDataUrl = preparedPayload.maskDataUrl
+    const startedAt = Date.now()
 
-    const result = await callImageApi({
+    const releaseImageSlot = await acquireImageRequestSlot()
+    let result: Awaited<ReturnType<typeof callImageApi>>
+    try {
+      result = await callImageApi({
       settings: requestSettings,
       prompt: replaceImageMentionsForApi(task.prompt, inputDataUrls.length),
       params: task.params,
       inputImageDataUrls: apiInputDataUrls,
       maskDataUrl: apiMaskDataUrl,
+      ...(owner ? { managedJob: {
+        id: newManagedImageJobId(), owner, startedAt,
+        onAccepted: async (id: string) => {
+          const state = useStore.getState()
+          const running = state.tasks.find(item => item.id === taskId)
+          if (!running || running.status !== 'running') throw new Error('任务已关闭')
+          const tracked = { ...running, managedTaskId: id, managedStartedAt: startedAt }
+          state.setTasks(state.tasks.map(item => item.id === taskId ? tracked : item))
+          await putTask(tracked)
+        },
+      } } : {}),
       onFalRequestEnqueued: (request) => {
         falRequestInfo = request
         updateTaskInStore(taskId, {
@@ -3792,7 +3874,10 @@ async function executeTask(taskId: string) {
         useStore.getState().setTaskStreamPreview(taskId, partial.image, partial.requestIndex)
         void persistTaskStreamPartialImage(taskId, partial.image)
       },
-    })
+      })
+    } finally {
+      releaseImageSlot()
+    }
 
     const latestBeforeSuccess = useStore.getState().tasks.find((t) => t.id === taskId)
     if (!latestBeforeSuccess || latestBeforeSuccess.status !== 'running') {
@@ -3800,7 +3885,20 @@ async function executeTask(taskId: string) {
       return
     }
 
-    // 存储输出图片
+    if (result.managedAwaitingStatus) {
+      updateTaskInStore(taskId, { managedAwaitingStatus: true })
+      return
+    }
+    if (result.managedImages) {
+      await finishManagedImageTask(taskId, result)
+      const currentMask = useStore.getState().maskDraft
+      if (maskDataUrl && currentMask && currentMask.targetImageId === task.maskTargetImageId && currentMask.maskDataUrl === maskDataUrl) {
+        useStore.getState().clearMaskDraft()
+      }
+      return
+    }
+
+    // 存储旧接口返回的输出图片。
     const outputIds: string[] = []
     for (const dataUrl of result.images) {
       const imgId = await storeImage(dataUrl, 'generated')
@@ -3917,6 +4015,15 @@ async function executeTask(taskId: string) {
       if (networkErrorHint && !errorMessage.includes(IMAGE_FETCH_CORS_HINT)) {
         errorMessage += `\n${networkErrorHint}`
       }
+      const retryCount = networkRetryCounts.get(taskId) ?? 0
+      if (isNetworkDropError(err) && retryCount < MAX_NETWORK_RETRIES) {
+        networkRetryCounts.set(taskId, retryCount + 1)
+        updateTaskInStore(taskId, { error: `网络连接中断，正在自动重发（第 ${retryCount + 1} 次）…` })
+        useStore.getState().showToast('网络连接中断，正在自动重发生图请求', 'info')
+        void executeTask(taskId)
+        return
+      }
+      networkRetryCounts.delete(taskId)
       updateTaskInStore(taskId, {
         status: 'error',
         error: errorMessage,
@@ -3936,11 +4043,59 @@ async function executeTask(taskId: string) {
   }
 }
 
+async function storeManagedImage(image: ManagedImage): Promise<string> {
+  const id = `managed-${image.url.split('/').pop()}`
+  const { width, height } = image
+  await putImage({ id, dataUrl: image.url, width, height, source: 'generated', createdAt: Date.now() })
+  await putImageThumbnail({ id, thumbnailDataUrl: image.thumbnail_url, width, height, thumbnailVersion: CURRENT_THUMBNAIL_VERSION })
+  cacheImage(id, image.url)
+  cacheThumbnail(id, { dataUrl: image.thumbnail_url, width, height, thumbnailVersion: CURRENT_THUMBNAIL_VERSION })
+  return id
+}
+
+async function finishManagedImageTask(id: string, result: CallApiResult) {
+  const task = useStore.getState().tasks.find(item => item.id === id)
+  if (!task || task.status !== 'running' || !result.managedImages?.length) return
+  const outputImages = await Promise.all(result.managedImages.map(storeManagedImage))
+  const revisedPromptByImage: Record<string, string> = {}
+  result.revisedPrompts?.forEach((prompt, index) => { if (prompt) revisedPromptByImage[outputImages[index]] = prompt })
+  updateTaskInStore(id, {
+    outputImages, status: 'done', error: null, managedAwaitingStatus: false,
+    actualParams: { ...result.actualParamsList?.[0], n: outputImages.length },
+    actualParamsByImage: mapActualParamsByImage(outputImages, result.actualParamsList),
+    revisedPromptByImage,
+    finishedAt: Date.now(), elapsed: Date.now() - task.createdAt,
+  })
+  useStore.getState().showToast(`生成完成，共 ${outputImages.length} 张图片`, 'success')
+}
+
+const checkingManagedTasks = new Set<string>()
+
+export async function refreshManagedImageTask(id: string, once = true) {
+  const task = useStore.getState().tasks.find(item => item.id === id)
+  const owner = managedImageOwner()
+  if (!owner || !task?.managedTaskId || task.status !== 'running' || checkingManagedTasks.has(id)) return
+  checkingManagedTasks.add(id)
+  try {
+    const result = await pollManagedImageJob({ id: task.managedTaskId, owner, startedAt: task.managedStartedAt ?? task.createdAt,
+      onAccepted: () => {} }, once)
+    if (result) await finishManagedImageTask(id, result)
+    else if (!once) updateTaskInStore(id, { managedAwaitingStatus: true })
+    else if (task.managedAwaitingStatus) useStore.getState().showToast('暂未收到完成结果', 'info')
+  } catch (error) {
+    updateTaskInStore(id, { status: 'error', error: error instanceof Error ? error.message : String(error),
+      managedAwaitingStatus: false, finishedAt: Date.now(), elapsed: Date.now() - task.createdAt })
+  } finally {
+    checkingManagedTasks.delete(id)
+  }
+}
+
 export function updateTaskInStore(taskId: string, patch: Partial<TaskRecord>) {
   const { tasks, setTasks } = useStore.getState()
   const updated = tasks.map((t) =>
     t.id === taskId ? { ...t, ...patch } : t,
   )
+  if (patch.status && patch.status !== 'running') networkRetryCounts.delete(taskId)
   setTasks(updated)
   maybeOpenSupportPrompt(tasks, updated, taskId)
   const task = updated.find((t) => t.id === taskId)
@@ -4436,7 +4591,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
 
     if (options.exportTasks) {
       for (const img of images) {
-        const { ext, bytes } = dataUrlToBytes(img.dataUrl)
+        const { ext, bytes } = dataUrlToBytes(await exportImageDataUrl(img.dataUrl))
         const path = `images/${img.id}.${ext}`
         const createdAt = img.createdAt ?? imageCreatedAtFallback.get(img.id) ?? exportedAt
         imageFiles[img.id] = {
@@ -4450,7 +4605,7 @@ export async function exportData(options: ExportOptions = { exportConfig: true, 
 
         const thumbnail = await getImageThumbnail(img.id)
         if (thumbnail?.thumbnailDataUrl) {
-          const { ext: thumbnailExt, bytes: thumbnailBytes } = dataUrlToBytes(thumbnail.thumbnailDataUrl)
+          const { ext: thumbnailExt, bytes: thumbnailBytes } = dataUrlToBytes(await exportImageDataUrl(thumbnail.thumbnailDataUrl))
           const thumbnailPath = `thumbnails/${img.id}.${thumbnailExt}`
           imageFiles[img.id].width = imageFiles[img.id].width ?? thumbnail.width
           imageFiles[img.id].height = imageFiles[img.id].height ?? thumbnail.height
@@ -4670,6 +4825,13 @@ function fileToDataUrl(file: File): Promise<string> {
     reader.onerror = reject
     reader.readAsDataURL(file)
   })
+}
+
+async function exportImageDataUrl(src: string): Promise<string> {
+  if (!src.startsWith('/api/amazon-image-studio/media/')) return src
+  const response = await fetch(src, { credentials: 'same-origin' })
+  if (!response.ok) throw new Error('无法读取用于导出的图片')
+  return blobToDataUrl(await response.blob())
 }
 
 function blobToDataUrl(blob: Blob): Promise<string> {

@@ -60,7 +60,9 @@ export interface PlannerApiResult {
   plans: AmazonImagePlan[]
   aPlusPlans: AmazonAPlusPlan[]
   aPlusType?: APlusContentType
+  outputTokens?: number
 }
+
 
 const PRODUCT_SCHEMA = {
   type: 'object',
@@ -302,6 +304,47 @@ async function readPlannerTextFromSseResponse(response: Response): Promise<strin
   return completedText.trim() || outputItemText.trim() || doneText.trim() || deltaText.trim()
 }
 
+async function readLivePlannerResponse(response: Response, onProgress: (text: string) => void): Promise<{ text: string; outputTokens?: number }> {
+  let text = ''
+  let done = false
+  let stopReason = ''
+  let outputTokens: number | undefined
+  const append = (delta: unknown) => {
+    if (typeof delta !== 'string' || !delta) return
+    text += delta
+    if (text.length > 32_000) throw new Error('策划输出超过允许长度')
+    if (text.trim()) onProgress(text)
+  }
+
+  await readJsonServerSentEvents(response, event => {
+    // Relay sent a raw (non-SSE) fragment: accumulate it as body text.
+    if (event.type === 'raw.text') { append(event.text); return }
+    const body = isRecordValue(event.response) ? event.response : event
+    const usage = isRecordValue(body.usage) ? body.usage : undefined
+    const tokens = usage?.completion_tokens ?? usage?.output_tokens
+    if (typeof tokens === 'number' && Number.isFinite(tokens)) outputTokens = tokens
+    if (event.type === 'response.output_text.delta') append(event.delta)
+    if (event.type === 'response.completed') {
+      done = true
+      if (!text.trim()) append(extractResponseText(body))
+    }
+    if (event.type === 'response.incomplete') stopReason = 'incomplete'
+    if (Array.isArray(event.choices)) {
+      for (const value of event.choices) {
+        if (!isRecordValue(value)) continue
+        if (isRecordValue(value.delta)) append(value.delta.content)
+        if (value.finish_reason === 'stop') done = true
+        else if (typeof value.finish_reason === 'string') stopReason = value.finish_reason
+      }
+    }
+  }, () => { done = true })
+
+  if (stopReason === 'length' || stopReason === 'incomplete') throw new Error('策划达到输出上限，方案尚未完整。')
+  if (!done || stopReason) throw new Error('策划输出提前中断，方案尚未完整。')
+  if (!text.trim()) throw new Error('策划服务未返回文字。')
+  return { text, outputTokens }
+}
+
 async function readPlannerTextFromSseText(rawText: string): Promise<string> {
   let completedText = ''
   let outputItemText = ''
@@ -391,6 +434,50 @@ function normalizePackageIncludes(value: unknown): string {
   return value.map(normalizePlannerText).filter(Boolean).join(', ')
 }
 
+
+// ── Deterministic listing extraction ──────────────────────────────────────────
+// The model occasionally returns an empty title or drops bullets, which failed the
+// whole plan. Parse the pasted text directly and fill any gap the model left.
+
+const TITLE_PREFIX = /^\s*title\s*[:：]\s*/i
+
+/** Pull the title line and every bullet line out of the pasted listing text. */
+export function extractListingFacts(listingText: string): { title: string; bullets: string[] } {
+  const lines = listingText.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  let title = ''
+  const bullets: string[] = []
+  for (const line of lines) {
+    if (TITLE_PREFIX.test(line)) {
+      if (!title) title = line.replace(TITLE_PREFIX, '').trim()
+      continue
+    }
+    const bullet = line.match(/^(?:[-*•·]|[\d]+[.)]|\d+\s*[.、])\s*(.+)$/)?.[1]?.trim()
+    if (bullet) bullets.push(bullet)
+    else if (!title) title = line.replace(/^(?:product\s*)?title\s*[:：]?\s*/i, '').trim()
+  }
+  // A leading "Title:" line may also carry the whole title when the title wraps.
+  return { title: title.trim(), bullets: bullets.filter(Boolean) }
+}
+
+/** Merge model output with the parsed facts so a missing title or bullet never fails the plan. */
+function mergeListingFacts(
+  payload: PlannerApiPayload,
+  listingText: string,
+): PlannerApiPayload {
+  const facts = extractListingFacts(listingText)
+  const product = { ...(payload.product ?? {}) }
+  if (!normalizePlannerText(product.title) && facts.title) product.title = facts.title
+  const modelPoints = Array.isArray(payload.sellingPoints)
+    ? payload.sellingPoints.filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+    : []
+  const missing = facts.bullets.filter((bullet) => !modelPoints.some((point) => point.includes(bullet) || bullet.includes(point)))
+  return {
+    ...payload,
+    product,
+    sellingPoints: missing.length ? [...modelPoints, ...missing] : modelPoints,
+  }
+}
+
 function normalizeParsedListing(payload: PlannerApiPayload): ListingParseResult {
   const product = payload.product ?? {}
   const sellingPoints = Array.isArray(payload.sellingPoints)
@@ -453,7 +540,7 @@ function normalizeAPlusPlan(
 
   return {
     slot: plan?.slot || spec.slot,
-    label: spec.label,
+    label: normalizePlannerText(plan?.label) || spec.label,
     moduleType: spec.moduleType,
     uploadSize: getAPlusModuleUploadSize(spec),
     generationSize: getAPlusModuleGenerationSize(spec, tier),
@@ -529,6 +616,7 @@ function buildListingPlannerInstructions(baseDraft: AmazonPromptDraft, listingIm
     'For each slot, write planMarkdown in Simplified Chinese as a detailed agent-style plan similar to a ChatGPT web response, then write a professional English image prompt and English negative prompt.',
     `Each image prompt should fully plan the finished Amazon image: composition, product evidence, on-image ${getAmazonMarketplace(marketplaceId).onImageCopyLanguage} copy when useful, callouts or information areas when useful, visual hierarchy, and rendering style.`,
     'For secondary information images, prefer complete information design with clear hierarchy and useful product evidence; lifestyle or beauty slots should still have purposeful composition and visible product support.',
+    'For secondary information images, prefer complete information design with clear hierarchy and useful product evidence; lifestyle or beauty slots should still have purposeful composition and visible product support.',
     'Return one seriesStyleGuide string in English for cross-image product consistency and factual visual continuity. Keep it style-neutral and do not use it to choose the final color palette, typography, background mood, lighting mood, or decorative style.',
     'Do not create, request, or describe separate style reference board images. The application uses built-in preset style reference boards.',
     buildFieldLanguageRules(marketplaceId),
@@ -542,7 +630,7 @@ function getAPlusPlannerTypeName(aPlusType: APlusContentType) {
     case 'premium':
       return 'Premium A+ Content'
     case 'mobile':
-      return 'Mobile A+ Content 600x450 module set'
+      return 'Mobile A+ Content'
     case 'standard-large':
       return 'Regular A+ Content large-image template'
     default:
@@ -550,23 +638,24 @@ function getAPlusPlannerTypeName(aPlusType: APlusContentType) {
   }
 }
 
-function buildAPlusPlannerInstructions(baseDraft: AmazonPromptDraft, aPlusType: APlusContentType, specs: AmazonAPlusModuleSpec[], marketplaceId?: AmazonMarketplaceId) {
+export function buildAPlusPlannerInstructions(baseDraft: AmazonPromptDraft, aPlusType: APlusContentType, specs: AmazonAPlusModuleSpec[], marketplaceId?: AmazonMarketplaceId) {
   const typeLabel = getAPlusPlannerTypeName(aPlusType)
   const marketplace = getAmazonMarketplace(marketplaceId)
   const mobileGuidance = aPlusType === 'mobile'
-    ? `For Mobile A+ modules, design every 600x450 image for compact mobile screens: one clear message per module, large product evidence, short mobile-readable ${marketplace.onImageCopyLanguage} copy, and no dense multi-column layouts.`
+    ? `Design for compact mobile screens with one clear message, large product evidence, brief ${marketplace.onImageCopyLanguage} copy, and no dense columns.`
     : ''
   return [
     'You are an Amazon A+ Content image-planning agent. The user provides listing copy, optional brand notes, and optional product reference images.',
     buildMarketplaceInstructionBlock(marketplaceId),
     `Create a ${typeLabel} image module plan. Do not generate images. Only return JSON matching the schema.`,
-    `Return exactly ${specs.length} modules in this order: ${specs.map((spec) => `${spec.slot} ${spec.label} ${getAPlusModuleUploadSize(spec)}px`).join('; ')}.`,
+    `Return exactly ${specs.length} modules in this order: ${specs.map((spec) => `${spec.slot} ${spec.label}`).join('; ')}. The application applies the selected dimensions; omit pixel dimensions from the generated text.`,
     'The application only fixes the module order, module type, upload size, and generation size. You must decide the strategy, composition, copy approach, visual treatment, prompt content, and negative prompt content.',
     'Use the Amazon A+ reference material below to improve compliance judgment. It is not a fixed module creative framework, and it must not replace the product facts from the listing and reference images.',
     formatAmazonAPlusReferenceMaterial(marketplaceId),
     PRODUCT_REFERENCE_FACTS_ONLY_PLANNER_GUIDE,
     'For each module, write planMarkdown in Simplified Chinese as a detailed agent-style plan similar to a ChatGPT web response, then write a professional English image prompt and English negative prompt.',
     `Each module prompt should fully plan the finished Amazon image: composition, product evidence, on-image ${marketplace.onImageCopyLanguage} copy when useful, callouts or information areas when useful, visual hierarchy, and rendering style.`,
+    'For A+ information modules, prefer complete information design with clear hierarchy and useful product evidence; lifestyle or brand modules should still have purposeful composition and visible product support.',
     'For A+ information modules, prefer complete information design with clear hierarchy and useful product evidence; lifestyle or brand modules should still have purposeful composition and visible product support.',
     mobileGuidance,
     baseDraft.brand
@@ -730,6 +819,359 @@ function buildChatPlannerSystemPrompt(
   ].join('\n\n')
 }
 
+
+// ── Parallel module planning ──────────────────────────────────────────────────
+// One request for all modules makes the model emit ~9k tokens serially, which took
+// 3-4 minutes. Planning a short brief once and then every module at the same time
+// keeps the output detailed but finishes in roughly one module's time.
+
+
+
+const BRIEF_SYSTEM = [
+  'You are an Amazon A+ Content planning assistant.',
+  'Return ONLY a JSON object with keys: product {title, category, brand, color, material, audience, packageIncludes}, sellingPoints string[], seriesStyleGuide string.',
+  // title and sellingPoints are validated downstream; an empty title used to fail the whole plan.
+  'product.title is REQUIRED and must copy the product title from the listing text verbatim.',
+  'sellingPoints is REQUIRED: copy every bullet point from the listing text, one string per bullet, in the original order. Do not summarise or drop any.',
+  'If the listing provides no value for category, brand, color, material, audience or packageIncludes, use an empty string.',
+  'seriesStyleGuide is one English sentence for cross-module product consistency; keep it style-neutral.',
+  'Do not output anything outside the JSON object.',
+].join('\n')
+
+class PlannerResponseError extends Error {}
+
+function parseLooseJson(text: string): unknown {
+  const trimmed = text.trim()
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i)?.[1]
+  const body = (fenced ?? trimmed).trim()
+  try { return JSON.parse(body) } catch { /* fall through */ }
+  // Extract a complete JSON object without treating braces inside quoted prompts as
+  // structure. Do not "repair" incomplete output by silently discarding module content.
+  const start = body.search(/[\[{]/)
+  if (start >= 0) {
+    const stack: string[] = []
+    let quoted = false
+    let escaped = false
+    for (let index = start; index < body.length; index += 1) {
+      const char = body[index]
+      if (quoted) {
+        if (escaped) escaped = false
+        else if (char === '\\') escaped = true
+        else if (char === '"') quoted = false
+        continue
+      }
+      if (char === '"') quoted = true
+      else if (char === '{' || char === '[') stack.push(char)
+      else if (char === '}' || char === ']') {
+        if (stack.pop() !== (char === '}' ? '{' : '[')) break
+        if (!stack.length) {
+          try { return JSON.parse(body.slice(start, index + 1)) } catch { break }
+        }
+      }
+    }
+  }
+  throw new PlannerResponseError('策划结果不是完整有效的 JSON，请检查服务返回内容。')
+}
+
+async function postJson(url: string, init: RequestInit, signal?: AbortSignal): Promise<unknown> {
+  const response = await fetch(url, { ...init, signal, cache: 'no-store' })
+  if (!response.ok) throw new Error(`HTTP ${response.status}: ${await getApiErrorMessage(response)}`)
+  const raw = await response.text()
+  if (isEventStreamResponse(response) || looksLikeServerSentEvents(raw)) {
+    return parseLooseJson(await readPlannerTextFromSseText(raw))
+  }
+  const payload = parseLooseJson(raw)
+  if (!isRecordValue(payload)) throw new PlannerResponseError('策划接口返回的内容不是 JSON 对象')
+  if (payload.error || payload.status === 'failed' || payload.status === 'incomplete') {
+    throw new PlannerResponseError('策划服务返回失败或未完成结果，请查看服务端错误详情。')
+  }
+  if (Array.isArray(payload.choices) && payload.choices.some(choice =>
+    isRecordValue(choice) && ['length', 'content_filter'].includes(String(choice.finish_reason)))) {
+    throw new PlannerResponseError('策划结果被截断或拦截，内容尚未完整。')
+  }
+  const content = extractResponseText(payload)
+  if (content) return parseLooseJson(content)
+  if (Array.isArray(payload.choices) || Array.isArray(payload.output) || 'output_text' in payload) {
+    throw new PlannerResponseError('策划服务未返回可用文字内容。')
+  }
+  return payload
+}
+
+function readSingleModule(payload: unknown, field: 'aPlusPlans' | 'imagePlans', slot: string): Record<string, unknown> {
+  let plan = payload
+  if (isRecordValue(payload) && Array.isArray(payload[field])) {
+    const plans = payload[field] as unknown[]
+    plan = plans.find(item => isRecordValue(item) && item.slot === slot)
+      ?? (plans.length === 1 ? plans[0] : undefined)
+  }
+  if (!isRecordValue(plan) || !normalizePlannerText(plan.prompt) || !normalizePlannerText(plan.planMarkdown)) {
+    throw new PlannerResponseError(`${slot} 策划结果缺少提示词或策划说明，该模块尚未完成。`)
+  }
+  return {
+    ...plan, slot,
+    prompt: normalizePlannerText(plan.prompt),
+    planMarkdown: normalizePlannerText(plan.planMarkdown),
+    label: normalizePlannerText(plan.label),
+    negativePrompt: normalizePlannerText(plan.negativePrompt),
+    textTitle: normalizePlannerText(plan.textTitle),
+    textBody: normalizePlannerText(plan.textBody),
+  }
+}
+
+function createParallelPlannerTransport(profile: ApiProfile, model: string, referenceImageDataUrls: string[]) {
+  const proxyConfig = readClientDevProxyConfig()
+  const useApiProxy = shouldUseApiProxy(profile.apiProxy, proxyConfig, profile.baseUrl)
+  const useResponses = profile.apiMode === 'responses'
+  return {
+    url: buildApiUrl(profile.baseUrl, useResponses ? 'responses' : 'chat/completions', proxyConfig, useApiProxy, { prefixV1: false }),
+    requestBody: (system: string, user: string) => useResponses
+      ? { model, instructions: system, input: buildResponsesPlannerInput(user, referenceImageDataUrls), text: { format: { type: 'json_object' } }, stream: false }
+      : { model, messages: [{ role: 'system', content: system }, { role: 'user', content: buildChatPlannerUserContent(user, referenceImageDataUrls) }], response_format: { type: 'json_object' }, stream: false },
+  }
+}
+
+// The relay queues some of the parallel module requests (observed: 5 of 8 answered in 10-14s,
+// the other 3 took 81-133s). Waiting for the slowest one left the progress stuck at 2/7.
+// Each module now gets its own deadline and a retry, so a queued request is re-sent instead
+// of holding the whole plan.
+// Overridable so the retry path can be exercised in tests without waiting a minute.
+export const MODULE_REQUEST_TIMEOUT_MS = Number((globalThis as unknown as { __PLANNER_TIMEOUT_MS?: number }).__PLANNER_TIMEOUT_MS) || 55_000
+const MODULE_REQUEST_RETRIES = 2
+
+/** Run `task` for every item, at most `limit` at a time, in input order. */
+async function runWithConcurrency<T>(items: T[], limit: number, task: (item: T, index: number) => Promise<void>): Promise<void> {
+  let cursor = 0
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (cursor < items.length) {
+      const index = cursor
+      cursor += 1
+      await task(items[index], index)
+    }
+  })
+  await Promise.all(workers)
+}
+
+async function postJsonWithRetry(
+  url: string,
+  init: RequestInit,
+  signal: AbortSignal | undefined,
+  onRetry: (attempt: number, reason: string) => void,
+): Promise<unknown> {
+  let lastError: unknown
+  for (let attempt = 0; attempt <= MODULE_REQUEST_RETRIES; attempt += 1) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
+    // AbortSignal.any([parent, AbortSignal.timeout()]) was re-firing on requests that the
+    // relay had already answered (server showed 200 in 6-8s, browser showed ↻). A single
+    // controller with an explicit timer is what every Chromium build handles correctly.
+    const controller = new AbortController()
+    const onParentAbort = () => controller.abort(signal?.reason)
+    signal?.addEventListener('abort', onParentAbort, { once: true })
+    const timer = setTimeout(() => controller.abort(new DOMException('Timeout', 'TimeoutError')), MODULE_REQUEST_TIMEOUT_MS)
+    try {
+      return await postJson(url, init, controller.signal)
+    } catch (error) {
+      lastError = error
+      if (signal?.aborted) throw error
+      if (error instanceof PlannerResponseError) throw error
+      const timedOut = controller.signal.aborted && !signal?.aborted
+      const status = /HTTP (\d+)/.exec(String((error as Error)?.message ?? error))?.[1]
+      // 4xx other than 429 will fail again on retry; give up immediately with the real message.
+      if (!timedOut && status && status !== '429' && status.startsWith('4')) throw error
+      if (attempt < MODULE_REQUEST_RETRIES) {
+        onRetry(attempt + 1, timedOut ? 'timeout' : `HTTP ${status ?? 'error'}`)
+        await new Promise((resolve) => setTimeout(resolve, 1500 * (attempt + 1)))
+      }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onParentAbort)
+    }
+  }
+  throw lastError
+}
+
+
+/** Plan a brief plus every module concurrently; onProgress receives a merged preview. */
+async function planAPlusInParallel(options: {
+  listingText: string
+  baseDraft: AmazonPromptDraft
+  aPlusType: APlusContentType
+  profile: ApiProfile
+  model: string
+  aPlusModuleSpecs: AmazonAPlusModuleSpec[]
+  marketplaceId: AmazonMarketplaceId
+  referenceImageDataUrls: string[]
+  signal?: AbortSignal
+  onProgress?: (text: string) => void
+}): Promise<PlannerApiResult> {
+  const { profile, model, aPlusModuleSpecs: specs, marketplaceId, referenceImageDataUrls } = options
+  const { url, requestBody } = createParallelPlannerTransport(profile, model, referenceImageDataUrls)
+  const headers = { Authorization: `Bearer ${profile.apiKey}`, 'Content-Type': 'application/json' }
+
+  const inputText = buildPlannerInputText(options.listingText, 'aplus', options.aPlusType, {
+    includeReferenceImageInstruction: referenceImageDataUrls.length > 0,
+    listingImageCount: DEFAULT_LISTING_IMAGE_COUNT,
+    aPlusModuleSpecs: specs,
+    marketplaceId,
+  })
+
+  // Title and bullets come straight from the pasted text, so the model only has to add
+  // the style guide and inferred attributes. Falling back keeps this working when the
+  // relay is slow or returns a partial object.
+  const facts = extractListingFacts(options.listingText)
+  let briefPayload: PlannerApiPayload
+  try {
+    // The brief only supplies the style guide; a stalled request must not hold the plan at 0/7,
+    // so it gets the same deadline and falls back to the listing facts on timeout.
+    briefPayload = await postJsonWithRetry(url, {
+      method: 'POST', headers,
+      body: JSON.stringify(requestBody(BRIEF_SYSTEM, inputText)),
+    }, options.signal, () => {}) as PlannerApiPayload
+  } catch (error) {
+    if (options.signal?.aborted || !facts.title) throw error
+    briefPayload = { product: { title: facts.title }, sellingPoints: facts.bullets, seriesStyleGuide: '' }
+  }
+  briefPayload = mergeListingFacts(briefPayload, options.listingText)
+
+  // Report per-module state only. Prompt bodies are delivered in the final result, so the
+  // draft panel shows "x/7 done" plus a tick per module instead of streaming raw text.
+  const emit = (plans: Array<Partial<AmazonAPlusPlan> | undefined>) => {
+    if (!options.onProgress) return
+    options.onProgress(JSON.stringify({
+      type: 'aplus.progress',
+      done: plans.filter(Boolean).length,
+      total: specs.length,
+      modules: specs.map((spec, index) => ({
+        slot: spec.slot,
+        label: spec.label,
+        done: Boolean(plans[index]),
+        retrying: Boolean(retrying[index]),
+      })),
+    }))
+  }
+  const modules: Array<Partial<AmazonAPlusPlan> | undefined> = new Array(specs.length).fill(undefined)
+  const retrying: boolean[] = new Array(specs.length).fill(false)
+  emit(modules)
+
+  // Preserve seven parallel module requests.
+  await runWithConcurrency(specs, 7, async (spec, index) => {
+    // Reuse the project's original planner instructions verbatim so the prompt style,
+    // main-image rules and composition guidance stay exactly as designed.
+    const system = buildAPlusPlannerInstructions(options.baseDraft, options.aPlusType, specs, marketplaceId)
+      + '\n\nReturn ONLY a JSON object for this single module with keys: slot, label, moduleType, planMarkdown, textTitle, textBody, prompt, negativePrompt.'
+      + '\nDo not output Markdown fences, comments, or any text outside the JSON object.'
+    const user = [
+      `Write ONLY module ${index + 1} of ${specs.length}: ${spec.slot} (${spec.label}, moduleType ${spec.moduleType}).`,
+      `Series style guide: ${briefPayload.seriesStyleGuide ?? ''}`,
+      `Product: ${JSON.stringify(briefPayload.product ?? {})}`,
+      `Selling points: ${Array.isArray(briefPayload.sellingPoints) ? briefPayload.sellingPoints.join(' / ') : ''}`,
+      `Use the listing below for product facts:\n${options.listingText}`,
+    ].join('\n')
+    const payload = await postJsonWithRetry(url, {
+      method: 'POST', headers,
+      body: JSON.stringify(requestBody(system, user)),
+    }, options.signal, (attempt, reason) => {
+      retrying[index] = true
+      emit(modules)
+      console.warn(`[planner] module ${spec.slot} retry ${attempt} (${reason})`)
+    })
+    modules[index] = readSingleModule(payload, 'aPlusPlans', spec.slot) as Partial<AmazonAPlusPlan>
+    retrying[index] = false
+    emit(modules)
+  })
+
+  return normalizeAPlusPlannerApiPayload(
+    { ...mergeListingFacts(briefPayload, options.listingText), aPlusPlans: modules as AmazonAPlusPlan[] },
+    options.aPlusType,
+    '2K', specs, marketplaceId,
+  )
+}
+
+
+// ── Listing slots in parallel ─────────────────────────────────────────────────
+// Same shape as A+: one brief plus one request per slot, so the progress panel can show
+// x/N ticks instead of streaming the raw prompt text.
+
+const LISTING_SLOT_SYSTEM = [
+  'You are an Amazon listing image-planning agent.',
+  'Return ONLY a JSON object for this single image slot with keys:',
+  'slot, label, planMarkdown, prompt, negativePrompt.',
+  'Keep the product identity exactly as given in the supplied product object and selling points.',
+  'Write planMarkdown in Simplified Chinese as a detailed agent-style plan (4-6 sentences): composition, product evidence and purpose.',
+  'prompt must be a complete professional English image-generation prompt with composition, product evidence, visible copy, visual hierarchy and rendering style.',
+  'negativePrompt is an English negative prompt.',
+  'Do not output Markdown fences, comments, or any text outside the JSON object.',
+].join('\n')
+
+async function planListingInParallel(options: {
+  listingText: string
+  baseDraft: AmazonPromptDraft
+  profile: ApiProfile
+  model: string
+  listingImageCount: number
+  marketplaceId: AmazonMarketplaceId
+  referenceImageDataUrls: string[]
+  signal?: AbortSignal
+  onProgress?: (text: string) => void
+}): Promise<PlannerApiResult> {
+  const { profile, model, marketplaceId, referenceImageDataUrls } = options
+  const slots = getAmazonListingImageSlots(options.listingImageCount)
+  const { url, requestBody } = createParallelPlannerTransport(profile, model, referenceImageDataUrls)
+  const headers = { Authorization: `Bearer ${profile.apiKey}`, 'Content-Type': 'application/json' }
+
+  const inputText = buildPlannerInputText(options.listingText, 'listing', 'standard', {
+    includeReferenceImageInstruction: referenceImageDataUrls.length > 0,
+    listingImageCount: options.listingImageCount,
+    marketplaceId,
+  })
+  const facts = extractListingFacts(options.listingText)
+  let brief: PlannerApiPayload
+  try {
+    brief = await postJsonWithRetry(url, { method: 'POST', headers, body: JSON.stringify(requestBody(BRIEF_SYSTEM, inputText)) }, options.signal, () => {}) as PlannerApiPayload
+  } catch (error) {
+    if (options.signal?.aborted || !facts.title) throw error
+    brief = { product: { title: facts.title }, sellingPoints: facts.bullets, seriesStyleGuide: '' }
+  }
+  brief = mergeListingFacts(brief, options.listingText)
+
+  const emit = (plans: Array<Partial<AmazonImagePlan> | undefined>) => {
+    if (!options.onProgress) return
+    options.onProgress(JSON.stringify({
+      type: 'listing.progress',
+      done: plans.filter(Boolean).length,
+      total: slots.length,
+      modules: slots.map((slot, i) => ({ slot, label: `图片 ${i + 1}`, done: Boolean(plans[i]), retrying: Boolean(retrying[i]) })),
+    }))
+  }
+  const plans: Array<Partial<AmazonImagePlan> | undefined> = new Array(slots.length).fill(undefined)
+  const retrying: boolean[] = new Array(slots.length).fill(false)
+  emit(plans)
+  await runWithConcurrency(slots, 7, async (slot, index) => {
+    const system = buildListingPlannerInstructions(options.baseDraft, slots.length, marketplaceId)
+      + '\n\nReturn ONLY a JSON object for this single image slot with keys: slot, label, planMarkdown, prompt, negativePrompt.'
+      + '\nDo not output Markdown fences, comments, or any text outside the JSON object.'
+    const user = [
+      `Write ONLY image slot ${index + 1} of ${slots.length}: ${slot}.`,
+      `Series style guide: ${brief.seriesStyleGuide ?? ''}`,
+      `Product: ${JSON.stringify(brief.product ?? {})}`,
+      `Selling points: ${Array.isArray(brief.sellingPoints) ? brief.sellingPoints.join(' / ') : ''}`,
+      `Use the listing below for product facts:\n${options.listingText}`,
+    ].join('\n')
+    const payload = await postJsonWithRetry(url, {
+      method: 'POST', headers,
+      body: JSON.stringify(requestBody(system, user)),
+    }, options.signal, (attempt, reason) => {
+      retrying[index] = true
+      emit(plans)
+      console.warn(`[planner] slot ${slot} retry ${attempt} (${reason})`)
+    })
+    plans[index] = readSingleModule(payload, 'imagePlans', slot) as Partial<AmazonImagePlan>
+    retrying[index] = false
+    emit(plans)
+  })
+
+  return normalizeListingPlannerApiPayload({ ...brief, imagePlans: plans as AmazonImagePlan[] }, slots.length, marketplaceId)
+}
+
 export async function callAmazonPlannerApi(options: {
   listingText: string
   baseDraft: AmazonPromptDraft
@@ -743,9 +1185,40 @@ export async function callAmazonPlannerApi(options: {
   aPlusModuleSpecs?: Array<Partial<AmazonAPlusModuleSpec>>
   aPlusGenerationTier?: SizeTier
   signal?: AbortSignal
+  onProgress?: (text: string) => void
 }): Promise<PlannerApiResult> {
   const model = options.model?.trim() || options.profile.model.trim() || (options.profile.apiMode === 'chat' ? DEFAULT_CHAT_MODEL : DEFAULT_RESPONSES_MODEL)
   const mode = options.mode ?? 'listing'
+  // A+ planning is split into a brief plus one request per module so the modules are
+  // produced concurrently instead of one long serial generation.
+  if (mode === 'listing' && (options.profile.apiMode === 'chat' || options.profile.apiMode === 'responses')) {
+    return planListingInParallel({
+      listingText: options.listingText,
+      baseDraft: options.baseDraft,
+      profile: options.profile,
+      model,
+      listingImageCount: normalizeListingImageCount(options.listingImageCount),
+      marketplaceId: normalizeAmazonMarketplaceId(options.marketplaceId),
+      referenceImageDataUrls: isOfficialDeepSeekPlannerProfile(options.profile) ? [] : options.referenceImageDataUrls ?? [],
+      signal: options.signal,
+      onProgress: options.onProgress,
+    })
+  }
+  if (mode === 'aplus' && (options.profile.apiMode === 'chat' || options.profile.apiMode === 'responses')) {
+    const specs = normalizeAPlusModuleSpecs(options.aPlusType ?? 'premium', options.aPlusModuleSpecs)
+    return planAPlusInParallel({
+      listingText: options.listingText,
+      baseDraft: options.baseDraft,
+      aPlusType: options.aPlusType ?? 'premium',
+      profile: options.profile,
+      model,
+      aPlusModuleSpecs: specs,
+      marketplaceId: normalizeAmazonMarketplaceId(options.marketplaceId),
+      referenceImageDataUrls: isOfficialDeepSeekPlannerProfile(options.profile) ? [] : options.referenceImageDataUrls ?? [],
+      signal: options.signal,
+      onProgress: options.onProgress ?? undefined,
+    })
+  }
   const marketplaceId = normalizeAmazonMarketplaceId(options.marketplaceId)
   const aPlusType = options.aPlusType ?? 'standard-large'
   const listingImageCount = normalizeListingImageCount(options.listingImageCount)
@@ -776,6 +1249,8 @@ export async function callAmazonPlannerApi(options: {
     headers: {
       Authorization: `Bearer ${options.profile.apiKey}`,
       'Content-Type': 'application/json',
+      Accept: 'text/event-stream',
+      ...(options.profile.baseUrl.includes('/api/amazon-image-studio/proxy/text') ? { 'X-Mark-Image-Plan': '1' } : {}),
     },
     cache: 'no-store',
     body: JSON.stringify(useChatCompletions
@@ -797,7 +1272,8 @@ export async function callAmazonPlannerApi(options: {
             },
           ],
           response_format: { type: 'json_object' },
-          stream: false,
+          stream: true,
+          stream_options: { include_usage: true },
         }
       : {
           model,
@@ -816,7 +1292,7 @@ export async function callAmazonPlannerApi(options: {
               schema,
             },
           },
-          stream: false,
+          stream: true,
         },
     ),
     },
@@ -826,9 +1302,19 @@ export async function callAmazonPlannerApi(options: {
     const message = await getApiErrorMessage(response)
     throw new Error(`HTTP ${response.status}: ${message}`)
   }
-  const text = await readPlannerResponseText(response)
-  const payload = parsePlannerPayload(text)
-  return mode === 'aplus'
+  // Some relays stream SSE but label the response application/json. Decide by what the
+  // body actually looks like, otherwise the whole SSE text gets parsed as JSON and fails
+  // with "Unexpected non-whitespace character after JSON at position 9".
+  const progress = options.onProgress
+  const isStreaming = Boolean(progress) && (isEventStreamResponse(response) || response.headers.get('Transfer-Encoding') === 'chunked')
+  const { text, outputTokens } = isStreaming && progress
+    ? await readLivePlannerResponse(response, progress)
+    : { text: await readPlannerResponseText(response), outputTokens: undefined }
+  const payload = mode === 'aplus'
+    ? mergeListingFacts(parsePlannerPayload(text), options.listingText)
+    : parsePlannerPayload(text)
+  const plan = mode === 'aplus'
     ? normalizeAPlusPlannerApiPayload(payload, aPlusType, aPlusGenerationTier, aPlusModuleSpecs, marketplaceId)
     : normalizeListingPlannerApiPayload(payload, listingImageCount, marketplaceId)
+  return outputTokens === undefined ? plan : { ...plan, outputTokens }
 }

@@ -39,22 +39,27 @@ function parseServerSentEventBlock(block: string): string | null {
   }
 
   const data = dataLines.join('\n').trim()
-  if (!data || data === '[DONE]') return null
-  return data
+  return data || null
 }
 
 async function processServerSentEventBlock(
   block: string,
   onEvent: (event: Record<string, unknown>) => void | Promise<void>,
+  onDone?: () => void,
 ) {
   const data = parseServerSentEventBlock(block)
   if (!data) return
+  if (data === '[DONE]') { onDone?.(); return }
 
   let event: unknown
   try {
     event = JSON.parse(data)
   } catch {
-    throw new Error('流式响应包含无法解析的 JSON 事件')
+    // Some relays stream a plain JSON body in chunks instead of SSE frames. Each chunk
+    // fails to parse on its own, which used to abort the whole plan. Hand the raw
+    // fragment back so the caller can accumulate it.
+    onEvent({ type: 'raw.text', text: data })
+    return
   }
   if (!isRecordValue(event)) return
 
@@ -77,6 +82,7 @@ export async function readJsonServerSentEventText(
 export async function readJsonServerSentEvents(
   response: Response,
   onEvent: (event: Record<string, unknown>) => void | Promise<void>,
+  onDone?: () => void,
 ): Promise<void> {
   if (!response.body) throw new Error('接口未返回可读取的流式响应')
 
@@ -84,21 +90,24 @@ export async function readJsonServerSentEvents(
   const decoder = new TextDecoder()
   let buffer = ''
 
-  while (true) {
-    const { value, done } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-
-    let separatorIndex = buffer.search(/\r?\n\r?\n/)
-    while (separatorIndex >= 0) {
-      const block = buffer.slice(0, separatorIndex)
-      const separator = buffer.match(/\r?\n\r?\n/)?.[0] ?? '\n\n'
-      buffer = buffer.slice(separatorIndex + separator.length)
-      await processServerSentEventBlock(block, onEvent)
-      separatorIndex = buffer.search(/\r?\n\r?\n/)
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let separator = /\r?\n\r?\n/.exec(buffer)
+      while (separator) {
+        const block = buffer.slice(0, separator.index)
+        buffer = buffer.slice(separator.index + separator[0].length)
+        await processServerSentEventBlock(block, onEvent, onDone)
+        separator = /\r?\n\r?\n/.exec(buffer)
+      }
+      if (buffer.length > 256 * 1024) throw new Error('流式事件过大')
     }
+    buffer += decoder.decode()
+    if (buffer.trim()) await processServerSentEventBlock(buffer, onEvent, onDone)
+  } finally {
+    void reader.cancel().catch(() => {})
+    reader.releaseLock()
   }
-
-  buffer += decoder.decode()
-  if (buffer.trim()) await processServerSentEventBlock(buffer, onEvent)
 }

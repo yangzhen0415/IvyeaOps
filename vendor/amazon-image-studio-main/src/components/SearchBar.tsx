@@ -88,7 +88,7 @@ export default function SearchBar() {
   }, [clearLabel, filterProductTitle, filteredTasks, hasActiveFilters, productFilterActive, setConfirmDialog])
 
   return (
-    <div data-no-drag-select className="ios-material mb-4 mt-6 flex flex-col gap-2 p-2 lg:flex-row lg:items-center">
+    <div data-no-drag-select className="ios-material relative z-40 mb-4 mt-6 flex flex-col gap-2 p-2 lg:flex-row lg:items-center">
       <div className="flex flex-wrap gap-2 flex-shrink-0 z-20">
         <button
           onClick={() => setFilterFavorite(!filterFavorite)}

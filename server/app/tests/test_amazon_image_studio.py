@@ -63,6 +63,130 @@ def test_assets_require_login():
 def test_asset_traversal(client):
     assert client.get('/api/amazon-image-studio/app/%2e%2e%2fLICENSE').status_code == 404
 
+
+def test_planning_stream_has_its_own_three_slots_and_yields_before_completion(client, monkeypatch):
+    import asyncio
+    import httpx
+
+    async def check():
+        lane = studio.RequestLane(3)
+        monkeypatch.setattr(studio, "_planning_lane", lane)
+        original_client = httpx.AsyncClient
+        closed = []
+        event = b'data: {"choices":[{"delta":{"content":"{\\\"product\\\":"}}]}\n\n'
+
+        class Stream(httpx.AsyncByteStream):
+            async def __aiter__(self):
+                yield event
+                yield b'data: [DONE]\n\n'
+
+            async def aclose(self):
+                closed.append(True)
+
+        def handle(request):
+            assert b'"stream":true' in request.content
+            return httpx.Response(200, headers={"Content-Type": "text/event-stream"}, stream=Stream())
+
+        async def prepare(kind, endpoint, request):
+            assert kind == "text"
+            return "https://provider.test/v1", "test-key", {"json": {"stream": False}}, ""
+
+        monkeypatch.setattr(studio, "_prepare_request", prepare)
+        monkeypatch.setattr(studio, "api_client", lambda **kwargs: original_client(transport=httpx.MockTransport(handle), **kwargs))
+        monkeypatch.setattr(studio, "_lanes", {"image": studio.RequestLane(1)})
+        async with studio._lanes["image"].slot():
+            replies = [await studio._stream_image_plan("chat/completions", None) for _ in range(3)]
+            assert lane.active == 3
+            fourth = asyncio.create_task(studio._stream_image_plan("chat/completions", None))
+            await asyncio.sleep(.02)
+            assert not fourth.done()
+            first = replies.pop()
+            assert first.headers["x-accel-buffering"] == "no"
+            assert await anext(first.body_iterator) == event
+            assert lane.active == 3
+            await first.body_iterator.aclose()
+            replies.append(await asyncio.wait_for(fourth, timeout=1))
+            for response in replies:
+                assert await anext(response.body_iterator) == event
+                await response.body_iterator.aclose()
+            assert lane.active == 0 and len(closed) == 4
+
+    asyncio.run(check())
+
+
+def test_managed_edit_saves_urls_and_deduplicates_active_prompt(client, monkeypatch, tmp_path):
+    import asyncio
+    import io
+    import time
+    from PIL import Image
+
+    monkeypatch.setattr(studio.studio_media.settings, "data_dir", tmp_path)
+    monkeypatch.setattr(studio, "provider_config", lambda kind: ("https://image.example.com/v1", "test-key", "image"))
+    buffer = io.BytesIO()
+    Image.new("RGB", (1200, 900), "tan").save(buffer, "JPEG")
+    contents = buffer.getvalue()
+    submissions, downloads = [], []
+    done = False
+
+    async def upstream(client, base, endpoint, kind, key, kwargs, max_attempts):
+        submissions.append((endpoint, max_attempts))
+        while not done:
+            await asyncio.sleep(.01)
+        return b'{"data":[{"url":"https://example.com/test-image.jpg"}]}', "application/json"
+
+    async def image_download(url):
+        downloads.append(url)
+        return contents
+
+    monkeypatch.setattr(studio, "request_model", upstream)
+    monkeypatch.setattr(studio, "fetch_provider_image", image_download)
+    owner = studio.account_namespace({"id": 101})
+    task_id = "a" * 32
+    path = f"/api/amazon-image-studio/tasks/{owner}/{task_id}"
+    with client:
+        for attempt in (task_id, task_id, "b" * 32):
+            response = client.post("/api/amazon-image-studio/proxy/image/images/edits",
+                                   data={"prompt": "test edit"}, files={"image[]": ("ref.jpg", contents, "image/jpeg")},
+                                   headers={"X-Mark-Image-Task": attempt})
+            assert response.status_code == 202
+            assert response.json() == {"task_id": task_id}
+        assert client.get(path).json()["status"] == "running"
+        done = True
+        for _ in range(100):
+            job = client.get(path).json()
+            if job["status"] != "running":
+                break
+            time.sleep(.02)
+        assert job["status"] == "done", job
+        assert submissions == [("images/edits", 1)] and len(downloads) == 1
+        image = job["result"]["data"][0]
+        assert set(image) == {"url", "thumbnail_url", "width", "height"}
+        assert client.get(image["url"]).content == contents
+        thumb = client.get(image["thumbnail_url"])
+        assert thumb.headers["content-type"] == "image/webp"
+        with Image.open(io.BytesIO(thumb.content)) as decoded:
+            assert decoded.size == (512, 384)
+        assert client.get(path.replace(owner, "0" * 32)).status_code == 404
+        assert client.get(image["url"].replace(owner, "0" * 32)).status_code == 404
+
+
+def test_missing_server_thumbnail_is_cached_without_changing_original(client, monkeypatch, tmp_path):
+    from PIL import Image
+    monkeypatch.setattr(studio.studio_media.settings, "data_dir", tmp_path)
+    owner = studio.account_namespace({"id": 101})
+    folder = studio.studio_media.studio_root() / owner / "images"
+    folder.mkdir(parents=True)
+    name = "c" * 64 + ".png"
+    original = folder / name
+    Image.new("RGB", (970, 600), "blue").save(original)
+    before = original.read_bytes()
+    thumb = f"/api/amazon-image-studio/media/{owner}/{name}/thumbnail"
+    first = client.get(thumb)
+    assert first.status_code == 200
+    cached = folder / (name + ".thumb.webp")
+    assert client.get(thumb).content == first.content == cached.read_bytes()
+    assert original.read_bytes() == before
+
 def test_proxy_uses_validated_account_and_server_model(client, monkeypatch):
     import httpx
     import json

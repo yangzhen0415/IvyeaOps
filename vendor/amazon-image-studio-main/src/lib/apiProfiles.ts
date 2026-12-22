@@ -1047,7 +1047,7 @@ export function normalizeSettings(input: Partial<AppSettings> | unknown, options
   const managed = (globalThis as typeof globalThis & {__MARK_STUDIO_CONFIG__?:{imageModel?:string;textModel?:string}}).__MARK_STUDIO_CONFIG__
   profiles = profiles.map(profile => {
     const planner = profile.id === amazonPlannerProfileId
-    return {...profile, name:planner?'工作台文字模型':'工作台图片模型', provider:'openai', model:(planner?managed?.textModel:managed?.imageModel)||(planner?'未配置文字模型':'未配置图片模型'), apiMode:planner?'chat':'images', apiKey:'managed-by-mark', apiProxy:false, codexCli:false, baseUrl:location.origin+'/api/amazon-image-studio/proxy/'+(planner?'text':'image')}
+    return {...profile, name:planner?'工作台文字模型':'工作台图片模型', provider:'openai', model:(planner?managed?.textModel:managed?.imageModel)||(planner?'未配置文字模型':'未配置图片模型'), apiMode:planner?(globalThis.localStorage?.getItem('mark-planner-mode')==='responses'?'responses':'chat'):'images', apiKey:'managed-by-mark', apiProxy:false, codexCli:false, baseUrl:location.origin+'/api/amazon-image-studio/proxy/'+(planner?'text':'image')}
   })
   const active = profiles.find((p) => p.id === activeProfileId) ?? profiles[0]
 

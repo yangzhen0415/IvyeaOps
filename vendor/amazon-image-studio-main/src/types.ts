@@ -219,6 +219,9 @@ export interface TaskRecord {
   customTaskId?: string
   /** 自定义异步任务是否等待自动恢复 */
   customRecoverable?: boolean
+  managedTaskId?: string
+  managedStartedAt?: number
+  managedAwaitingStatus?: boolean
   /** API 返回的实际生效参数，用于标记与请求值不一致的情况 */
   actualParams?: Partial<TaskParams>
   /** 输出图片对应的实际生效参数，key 为 outputImages 中的图片 id */
@@ -269,6 +272,10 @@ export interface TaskRecord {
     aPlusType?: 'standard' | 'standard-large' | 'premium' | 'mobile'
     marketplaceId?: AmazonMarketplaceId
     styleReferenceImageId?: string
+    /** Chinese summary from the plan, e.g. 白底主图 / 强化边缘与气压结构. */
+    planSummary?: string
+    /** Zero-based position in the planning panel. */
+    planOrder?: number
   }
 }
 

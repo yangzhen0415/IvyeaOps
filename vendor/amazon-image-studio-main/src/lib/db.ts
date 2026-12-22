@@ -6,8 +6,8 @@ const STORE_TASKS = 'tasks'
 const STORE_IMAGES = 'images'
 const STORE_THUMBNAILS = 'thumbnails'
 const STORE_AMAZON_PLANNER_SESSIONS = 'amazonPlannerSessions'
-const THUMBNAIL_MAX_SIZE = 720
-const THUMBNAIL_QUALITY = 0.9
+const THUMBNAIL_WIDTH = 512
+const THUMBNAIL_QUALITY = 0.8
 const THUMBNAIL_VERSION = 2
 
 export const CURRENT_THUMBNAIL_VERSION = THUMBNAIL_VERSION
@@ -110,10 +110,6 @@ export function putImageThumbnail(thumbnail: StoredImageThumbnail): Promise<IDBV
 export async function getImageThumbnail(id: string): Promise<StoredImageThumbnail | undefined> {
   const existingThumbnail = await getStoredImageThumbnail(id)
   if (existingThumbnail?.thumbnailVersion === THUMBNAIL_VERSION) {
-    const image = await getImage(id)
-    if (image && (!image.width || !image.height) && existingThumbnail.width && existingThumbnail.height) {
-      await putImage({ ...image, width: existingThumbnail.width, height: existingThumbnail.height })
-    }
     return existingThumbnail
   }
 
@@ -129,9 +125,6 @@ export async function getImageThumbnail(id: string): Promise<StoredImageThumbnai
       thumbnailVersion: THUMBNAIL_VERSION,
     }
     await putImageThumbnail(thumbnail)
-    if ((!image.width || !image.height) && thumbnail.width && thumbnail.height) {
-      await putImage({ ...image, width: thumbnail.width, height: thumbnail.height })
-    }
     return thumbnail
   }
 
@@ -145,9 +138,6 @@ export async function getImageThumbnail(id: string): Promise<StoredImageThumbnai
     thumbnailVersion: THUMBNAIL_VERSION,
   }
   await putImageThumbnail(thumbnail)
-  if (metadata.width && metadata.height && (image.width !== metadata.width || image.height !== metadata.height)) {
-    await putImage({ ...image, width: metadata.width, height: metadata.height })
-  }
   return thumbnail
 }
 
@@ -279,7 +269,7 @@ async function createImageThumbnail(dataUrl: string): Promise<Omit<StoredImageTh
   const height = image.naturalHeight
   if (width <= 0 || height <= 0) throw new Error('图片尺寸无效')
 
-  const scale = Math.min(1, THUMBNAIL_MAX_SIZE / Math.max(width, height))
+  const scale = Math.min(1, THUMBNAIL_WIDTH / width)
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
   canvas.height = Math.max(1, Math.round(height * scale))

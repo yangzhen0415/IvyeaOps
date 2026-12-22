@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import type { TaskRecord } from '../types'
-import { useStore, getCachedImage, ensureImageCached, reuseConfig, editOutputs, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey, retryTask } from '../store'
+import { useStore, ensureImageThumbnailCached, subscribeImageThumbnail, refreshManagedImageTask, reuseConfig, editOutputs, removeTask, updateTaskInStore, showCodexCliPrompt, getCodexCliPromptKey, retryTask } from '../store'
 import { useCloseOnEscape } from '../hooks/useCloseOnEscape'
 import { usePreventBackgroundScroll } from '../hooks/usePreventBackgroundScroll'
 import { useTooltip } from '../hooks/useTooltip'
@@ -124,7 +124,7 @@ export default function DetailModal() {
     return () => window.clearInterval(id)
   }, [task?.customRecoverable, task?.falRecoverable, task?.status])
 
-  // 加载所有相关图片
+  // The inspection panel uses cached thumbnails. Lightbox and download handlers resolve originals on demand.
   useEffect(() => {
     if (!task) {
       setImageSrcs({})
@@ -139,23 +139,21 @@ export default function DetailModal() {
       ...(task.inputImageIds || []),
       ...(task.maskImageId ? [task.maskImageId] : []),
     ])]
-    const initial: Record<string, string> = {}
-    for (const id of ids) {
-      const cached = getCachedImage(id)
-      if (cached) initial[id] = cached
-    }
-    setImageSrcs(initial)
-    for (const id of ids) {
-      if (initial[id]) continue
-      ensureImageCached(id).then((url) => {
-        if (!cancelled && url) setImageSrcs((prev) => ({ ...prev, [id]: url }))
-      })
-    }
+    setImageSrcs({})
+    const unsubscribes = ids.map(id => {
+      const update = (thumbnail?: { dataUrl: string }) => {
+        if (!cancelled && thumbnail) setImageSrcs(prev => ({ ...prev, [id]: thumbnail.dataUrl }))
+      }
+      const unsubscribe = subscribeImageThumbnail(id, update)
+      void ensureImageThumbnailCached(id).then(update).catch(() => {})
+      return unsubscribe
+    })
 
     return () => {
       cancelled = true
+      unsubscribes.forEach(unsubscribe => unsubscribe())
     }
-  }, [task])
+  }, [task?.inputImageIds, task?.maskImageId])
 
   const currentOutputImageId = task?.outputImages?.[imageIndex] || ''
   const currentOutputPreviewSrc = currentOutputImageId ? outputPreviewSrcs[currentOutputImageId] || '' : ''
@@ -166,34 +164,28 @@ export default function DetailModal() {
   const styleReferenceImageId = task?.category?.styleReferenceImageId?.trim() || ''
 
   useEffect(() => {
-    const outputImageIds = task?.outputImages ?? []
-    if (outputImageIds.length === 0) {
+    if (!currentOutputImageId) {
       setOutputPreviewSrcs({})
       return
     }
 
     let cancelled = false
-    const setOutputImage = (imageId: string, dataUrl: string) => {
-      if (!cancelled) setOutputPreviewSrcs((prev) => ({ ...prev, [imageId]: dataUrl }))
-    }
-
-    for (const imageId of outputImageIds) {
-      const cached = getCachedImage(imageId)
-      if (cached) {
-        setOutputImage(imageId, cached)
-      } else {
-        ensureImageCached(imageId)
-          .then((dataUrl) => {
-            if (dataUrl) setOutputImage(imageId, dataUrl)
-          })
-          .catch(() => {})
+    const update = (thumbnail?: { dataUrl: string; width?: number; height?: number }) => {
+      if (cancelled || !thumbnail) return
+      setOutputPreviewSrcs(prev => ({ ...prev, [currentOutputImageId]: thumbnail.dataUrl }))
+      const { width, height } = thumbnail
+      if (width && height) {
+        setImageRatios(prev => ({ ...prev, [currentOutputImageId]: formatImageRatio(width, height) }))
+        setImageSizes(prev => ({ ...prev, [currentOutputImageId]: `${width}×${height}` }))
       }
     }
-
+    const unsubscribe = subscribeImageThumbnail(currentOutputImageId, update)
+    void ensureImageThumbnailCached(currentOutputImageId).then(update).catch(() => {})
     return () => {
       cancelled = true
+      unsubscribe()
     }
-  }, [task?.outputImages])
+  }, [currentOutputImageId])
 
   useEffect(() => {
     let cancelled = false
@@ -483,19 +475,6 @@ export default function DetailModal() {
                 src={currentOutputPreviewSrc}
                 data-image-id={currentOutputImageId}
                 className="saveable-image max-w-[calc(100%-2rem)] max-h-[calc(100%-2rem)] object-contain cursor-pointer"
-                onLoad={(e) => {
-                  const image = e.currentTarget
-                  if (currentOutputImageId && image.naturalWidth > 0 && image.naturalHeight > 0) {
-                    setImageRatios((prev) => ({
-                      ...prev,
-                      [currentOutputImageId]: formatImageRatio(image.naturalWidth, image.naturalHeight),
-                    }))
-                    setImageSizes((prev) => ({
-                      ...prev,
-                      [currentOutputImageId]: `${image.naturalWidth}×${image.naturalHeight}`,
-                    }))
-                  }
-                }}
                 onClick={() =>
                   setLightboxImageId(task.outputImages[imageIndex], task.outputImages)
                 }
@@ -608,7 +587,13 @@ export default function DetailModal() {
                   )}
                 </>
               )}
-              {task.status === 'running' && streamPreviewLen === 0 && (
+              {task.status === 'running' && task.managedAwaitingStatus && (
+                <div className="space-y-2 text-center text-sm">
+                  <p>暂未收到生成结果，任务 ID 已保留。</p>
+                  <button className="underline" type="button" onClick={() => void refreshManagedImageTask(task.id)}>查看任务状态</button>
+                </div>
+              )}
+              {task.status === 'running' && !task.managedAwaitingStatus && streamPreviewLen === 0 && (
                 <svg className="w-10 h-10 text-blue-400 animate-spin" fill="none" viewBox="0 0 24 24">
                   <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
                   <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />

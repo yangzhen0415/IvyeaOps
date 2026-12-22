@@ -10,21 +10,27 @@ import hashlib
 import json
 import logging
 import os
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 import httpx
+from anyio import CancelScope
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from starlette.background import BackgroundTask
 from app.core.security import require_user_info, current_user
 from app.core import hub_settings as hs
 from app.core.public_api import validate_base, api_client
+from app.services import studio_jobs, studio_media
 
 router = APIRouter(prefix="/api/amazon-image-studio", tags=["amazon-image-studio"])
 APP_ROOT = Path(__file__).resolve().parents[3] / "vendor" / "amazon-image-studio-main" / "dist"
 PATHS = {"image": {"images/generations", "images/edits", "responses"}, "text": {"chat/completions", "responses"}}
 MAX_BODY = 32 * 1024 * 1024
 logger = logging.getLogger(__name__)
+_studio_workers: set[asyncio.Task] = set()
+_TASK_ID = re.compile(r"[a-f0-9]{32}")
+_MEDIA_NAME = re.compile(r"[a-f0-9]{64}\.(?:jpg|png|webp)")
 class RequestLane:
     def __init__(self, limit: int):
         self.limit = limit
@@ -39,7 +45,8 @@ class RequestLane:
                 raise HTTPException(429, "等待任务过多，请稍后提交", headers={"Retry-After": "10"})
             self.waiting += 1
             try:
-                await asyncio.wait_for(self.condition.wait_for(lambda: self.active < self.limit), timeout=120)
+                # 120s of silent queueing looked like a 5-minute hang. Fail fast with a retry hint.
+                await asyncio.wait_for(self.condition.wait_for(lambda: self.active < self.limit), timeout=20)
                 self.active += 1
             except asyncio.TimeoutError:
                 raise HTTPException(503, "排队超时，请稍后重试", headers={"Retry-After": "10"}) from None
@@ -62,6 +69,7 @@ def _limit(name: str, default: int) -> int:
 
 _lanes = {"image": RequestLane(_limit("MARK_IMAGE_CONCURRENCY", 300)),
           "text": RequestLane(_limit("MARK_TEXT_CONCURRENCY", 30))}
+_planning_lane = RequestLane(3)
 
 def account_namespace(user: dict) -> str:
     return hashlib.sha256(("mark-studio:" + str(user["id"])).encode()).hexdigest()[:32]
@@ -124,12 +132,19 @@ async def proxy(kind: str, endpoint: str, request: Request, user: dict = Depends
         raise HTTPException(403, "登录账户已变化，请重新打开生图工作室")
     token = current_user.set(user)
     try:
+        if kind == "text" and request.headers.get("x-mark-image-plan") == "1":
+            return await _stream_image_plan(endpoint, request)
+        task_id = request.headers.get("x-mark-image-task", "")
+        if task_id and kind == "image" and endpoint in {"images/generations", "images/edits"}:
+            if not _TASK_ID.fullmatch(task_id):
+                raise HTTPException(422, "无效的图片任务 ID")
+            return await _submit_studio_job(owner, task_id, endpoint, request)
         async with _lanes[kind].slot():
             return await _proxy_request(kind, endpoint, request)
     finally:
         current_user.reset(token)
 
-async def _proxy_request(kind: str, endpoint: str, request: Request):
+async def _prepare_request(kind: str, endpoint: str, request: Request):
     exact_size = request.headers.get("x-mark-output-size", "")
     if exact_size:
         if not re.fullmatch(r"\d{1,5}x\d{1,5}", exact_size):
@@ -178,6 +193,11 @@ async def _proxy_request(kind: str, endpoint: str, request: Request):
         kwargs.update(data=data, files=files)
     else:
         raise HTTPException(415, "不支持的请求类型")
+    return base, key, kwargs, exact_size
+
+
+async def _proxy_request(kind: str, endpoint: str, request: Request):
+    base, key, kwargs, exact_size = await _prepare_request(kind, endpoint, request)
     try:
         async with api_client(timeout=httpx.Timeout(600, connect=20)) as client:
             response_body, media_type = await request_model(client, base, endpoint, kind, key, kwargs)
@@ -195,6 +215,147 @@ async def _proxy_request(kind: str, endpoint: str, request: Request):
         return Response(bytes(response_body), media_type=media_type, headers={"Cache-Control": "no-store"})
     except httpx.HTTPError:
         raise HTTPException(502, "模型服务暂时不可用")
+
+
+async def _stream_image_plan(endpoint: str, request: Request):
+    stack = AsyncExitStack()
+    try:
+        await stack.enter_async_context(_planning_lane.slot())
+        base, key, kwargs, _ = await _prepare_request("text", endpoint, request)
+        kwargs["json"]["stream"] = True
+        client = await stack.enter_async_context(api_client(timeout=httpx.Timeout(180, connect=20)))
+        upstream = await stack.enter_async_context(client.stream(
+            "POST", base + "/" + endpoint, headers={"Authorization": "Bearer " + key, "Accept": "text/event-stream"}, **kwargs,
+        ))
+        if upstream.status_code >= 300:
+            body = bytearray()
+            async for chunk in upstream.aiter_bytes():
+                body.extend(chunk[:16384 - len(body)])
+                if len(body) >= 16384:
+                    break
+            detail, _, _ = failure_detail(upstream.status_code, body, key, kwargs)
+            raise HTTPException(502, detail)
+        if "text/event-stream" not in upstream.headers.get("content-type", "").lower():
+            raise HTTPException(502, "策划服务没有返回 SSE 流，请检查中转的流式支持")
+    except BaseException as error:
+        with CancelScope(shield=True):
+            await stack.aclose()
+        if isinstance(error, httpx.HTTPError):
+            raise HTTPException(502, "策划服务连接失败") from None
+        raise
+
+    async def relay():
+        try:
+            async for chunk in upstream.aiter_bytes():
+                yield chunk
+        except httpx.HTTPError:
+            # Let the client preserve the text it has received and decide whether to try again.
+            yield b'\n\ndata: {"type":"error","error":{"message":"Planning stream ended early"}}\n\n'
+        finally:
+            await close_upstream()
+
+    async def close_upstream():
+        with CancelScope(shield=True):
+            await stack.aclose()
+
+    return StreamingResponse(relay(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no"},
+                             background=BackgroundTask(close_upstream))
+
+
+async def _submit_studio_job(owner: str, task_id: str, endpoint: str, request: Request):
+    existing = await asyncio.to_thread(studio_jobs.status, owner, task_id)
+    if existing:
+        return Response(json.dumps({"task_id": existing["task_id"]}), status_code=202, media_type="application/json",
+                        headers={"Cache-Control": "no-store"})
+    base, key, kwargs, exact_size = await _prepare_request("image", endpoint, request)
+    inputs = kwargs.get("json") or kwargs.get("data") or {}
+    prompt = inputs.get("prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        raise HTTPException(422, "请填写图片提示词")
+    prompt_hash = hashlib.sha256(prompt.strip().encode()).hexdigest()
+    # This transport returns only final image URLs.
+    inputs.pop("stream", None)
+    inputs.pop("partial_images", None)
+    job_id, created = await asyncio.to_thread(studio_jobs.reserve, owner, task_id, prompt_hash)
+    if created:
+        worker = asyncio.create_task(_produce_studio_job(owner, job_id, endpoint, base, key, kwargs, exact_size))
+        _studio_workers.add(worker)
+        worker.add_done_callback(_studio_workers.discard)
+    return Response(json.dumps({"task_id": job_id}), status_code=202, media_type="application/json",
+                    headers={"Cache-Control": "no-store"})
+
+
+async def _produce_studio_job(owner: str, task_id: str, endpoint: str, base: str, key: str, kwargs: dict, exact_size: str):
+    async def generate():
+        async with _lanes["image"].slot(), api_client(timeout=httpx.Timeout(600, connect=20)) as client:
+            body, _ = await request_model(client, base, endpoint, "image", key, kwargs, max_attempts=1)
+            payload = json.loads(body)
+            if urlsplit(base).hostname == "api.apimart.ai":
+                payload = await resolve_apimart_result(client, base, key, payload, inline=False)
+        size = exact_size or str((kwargs.get("json") or kwargs.get("data") or {}).get("size", ""))
+        if not exact_size and size not in {"1464x600", "600x450", "970x600"}:
+            size = ""
+        outputs = []
+        urls = {}
+        for entry in payload.get("data", [])[:4]:
+            if not isinstance(entry, dict):
+                continue
+            encoded, url = entry.get("b64_json"), entry.get("url")
+            if isinstance(encoded, str) and encoded:
+                data = await asyncio.to_thread(studio_media.image_bytes, encoded)
+                image = await asyncio.to_thread(studio_media.store_generated, owner, data, size)
+            elif isinstance(url, str) and url:
+                if url not in urls:
+                    data = await fetch_provider_image(url)
+                    urls[url] = await asyncio.to_thread(studio_media.store_generated, owner, data, size)
+                image = urls[url]
+            else:
+                continue
+            prompt = entry.get("revised_prompt")
+            outputs.append({**image, **({"revised_prompt": prompt} if isinstance(prompt, str) else {})})
+        if not outputs:
+            raise HTTPException(502, "模型没有返回有效图片")
+        return {"data": outputs}
+
+    try:
+        result = await asyncio.wait_for(generate(), timeout=studio_jobs.WORKER_LIMIT_SECONDS)
+        await asyncio.to_thread(studio_jobs.finish, owner, task_id, result=result)
+    except HTTPException as error:
+        await asyncio.to_thread(studio_jobs.finish, owner, task_id, error=str(error.detail))
+    except (asyncio.TimeoutError, httpx.HTTPError):
+        await asyncio.to_thread(studio_jobs.finish, owner, task_id, error="生成或下载超时，未重新提交生图请求。")
+    except Exception:
+        logger.warning("studio_image_job_failed task=%s", task_id)
+        await asyncio.to_thread(studio_jobs.finish, owner, task_id, error="暂时无法保存图片结果，请检查上游记录。")
+
+
+@router.get("/tasks/{owner}/{task_id}")
+async def studio_job_status(owner: str, task_id: str, user: dict = Depends(require_user_info)):
+    if owner != account_namespace(user) or not _TASK_ID.fullmatch(task_id):
+        raise HTTPException(404, "找不到图片任务")
+    job = await asyncio.to_thread(studio_jobs.status, owner, task_id)
+    if not job:
+        raise HTTPException(404, "找不到图片任务")
+    return Response(json.dumps(job), media_type="application/json", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/media/{owner}/{name}")
+@router.get("/media/{owner}/{name}/{variant}")
+def studio_image(owner: str, name: str, variant: str = "", user: dict = Depends(require_user_info)):
+    if owner != account_namespace(user) or not _MEDIA_NAME.fullmatch(name) or variant not in {"", "thumbnail"}:
+        raise HTTPException(404, "找不到图片")
+    path = studio_media.studio_root() / owner / "images" / name
+    if not path.is_file():
+        raise HTTPException(404, "找不到图片")
+    if variant == "thumbnail":
+        try:
+            path = studio_media.cached_thumbnail(path)
+        except (OSError, ValueError):
+            raise HTTPException(422, "无法生成此图片的缩略图") from None
+    media_type = "image/webp" if variant else {"jpg": "image/jpeg", "png": "image/png", "webp": "image/webp"}[path.suffix[1:]]
+    return FileResponse(path, media_type=media_type,
+                        headers={"Cache-Control": "private, no-cache", "Vary": "Cookie", "X-Content-Type-Options": "nosniff"})
 
 def failure_detail(status: int, raw: bytes, key: str, kwargs: dict):
     """Return bounded, redacted diagnostics and retry only explicit rejection codes."""
@@ -226,8 +387,8 @@ def failure_detail(status: int, raw: bytes, key: str, kwargs: dict):
     return detail, transient, code
 
 
-async def request_model(client, base, endpoint, kind, key, kwargs):
-    for attempt in range(3):
+async def request_model(client, base, endpoint, kind, key, kwargs, max_attempts=2):
+    for attempt in range(max_attempts):
         retry = False
         async with client.stream("POST", base + "/" + endpoint, headers={"Authorization": "Bearer " + key}, **kwargs) as result:
             if result.status_code >= 300:
@@ -238,7 +399,7 @@ async def request_model(client, base, endpoint, kind, key, kwargs):
                         break
                 detail, transient, code = failure_detail(result.status_code, bytes(raw), key, kwargs)
                 logger.warning("studio_upstream_rejected kind=%s host=%s status=%s code=%s transient=%s attempt=%s", kind, urlsplit(base).hostname, result.status_code, code, transient, attempt + 1)
-                if transient and attempt < 2:
+                if transient and attempt + 1 < max_attempts:
                     retry = True
                 else:
                     raise HTTPException(502, detail)
@@ -250,7 +411,9 @@ async def request_model(client, base, endpoint, kind, key, kwargs):
                         raise HTTPException(502, "模型响应过大")
                 return body, result.headers.get("content-type", "application/json")
         if retry:
-            await asyncio.sleep(2 ** (attempt + 1))
+            # Keep the wait short: a relay throttle clears in seconds, and the user should
+            # not stare at a spinner through 2s + 4s backoffs on top of queueing.
+            await asyncio.sleep(1)
 
 
 def resize_aplus_image(encoded: str, size: str) -> str:
@@ -291,7 +454,7 @@ async def exact_aplus_output(body, size):
         raise HTTPException(502, "上游图片无法转换为指定 A+ 像素尺寸") from None
 
 
-async def download_provider_image(url: str) -> str:
+async def fetch_provider_image(url: str) -> bytes:
     """Only called for URLs returned by the configured provider, never browser URLs."""
     try:
         parts = urlsplit(url)
@@ -312,9 +475,13 @@ async def download_provider_image(url: str) -> str:
                     data.extend(chunk)
                     if len(data) > 20 * 1024 * 1024:
                         raise ValueError("image too large")
-        return base64.b64encode(data).decode("ascii")
+        return bytes(data)
     except (ValueError, OSError, httpx.HTTPError):
         raise HTTPException(502, "模型图片下载失败，请重试")
+
+
+async def download_provider_image(url: str) -> str:
+    return base64.b64encode(await fetch_provider_image(url)).decode("ascii")
 
 async def inline_provider_images(payload: dict) -> dict:
     images = []
@@ -329,14 +496,14 @@ async def inline_provider_images(payload: dict) -> dict:
         raise HTTPException(502, "模型没有返回有效图片")
     return {"data": images}
 
-async def resolve_apimart_result(client: httpx.AsyncClient, base: str, key: str, submission: dict) -> dict:
+async def resolve_apimart_result(client: httpx.AsyncClient, base: str, key: str, submission: dict, *, inline: bool = True) -> dict:
     """Poll only the task just submitted by this authenticated request."""
     entries = submission.get("data") or []
     if not isinstance(entries, list) or not entries or not isinstance(entries[0], dict):
         raise HTTPException(502, "模型未返回图片或任务")
     task_id = entries[0].get("task_id")
     if not task_id:
-        return await inline_provider_images(submission)
+        return await inline_provider_images(submission) if inline else submission
     if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,160}", task_id):
         raise HTTPException(502, "模型任务标识无效")
     for attempt in range(100):
@@ -367,7 +534,7 @@ async def resolve_apimart_result(client: httpx.AsyncClient, base: str, key: str,
                     images.append({"b64_json": image["b64_json"]})
             if not images:
                 raise HTTPException(502, "模型任务完成但没有图片")
-            return await inline_provider_images({"data": images})
+            return await inline_provider_images({"data": images}) if inline else {"data": images}
     raise HTTPException(504, "模型生成超时，请稍后重试")
 
 @router.get("/app/{asset:path}")
